@@ -93,6 +93,8 @@ const urlCache = new Map();
 
 export async function signUrls(paths) {
   const now = Date.now();
+  // "demo:" paths point at sample files shipped with the site (assets/demo/…); no signing needed
+  paths.filter((p) => p && p.startsWith('demo:')).forEach((p) => urlCache.set(p, { url: new URL(`assets/demo/${p.slice(5)}`, location.href).href, exp: now + 6e9 }));
   const need = [...new Set(paths.filter(Boolean))].filter((p) => !(urlCache.get(p)?.exp > now));
   for (let i = 0; i < need.length; i += 50) {
     const chunk = need.slice(i, i + 50);
@@ -132,7 +134,7 @@ export async function upload(path, file, onProgress) {
 }
 
 export async function removeFiles(paths) {
-  paths = paths.filter(Boolean);
+  paths = paths.filter((p) => p && !p.startsWith('demo:'));
   if (!paths.length) return;
   const h = await headers({ 'Content-Type': 'application/json' });
   await parse(await fetch(`${BASE}/storage/v1/object/${BUCKET}`, { method: 'DELETE', headers: h, body: JSON.stringify({ prefixes: paths }) }));

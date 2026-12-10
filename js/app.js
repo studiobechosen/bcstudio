@@ -30,6 +30,7 @@ const S = {
   month: { y: now0.getFullYear(), m: now0.getMonth() },
   tab: 'week',
   clients: [],
+  admins: [],
   allPosts: [],
   adminPosts: {},
   adminMonth: { y: now0.getFullYear(), m: now0.getMonth() },
@@ -67,6 +68,7 @@ function route() {
     return { name: 'admin', q };
   }
   if (parts[0] === 'account') return { name: 'account', q };
+  if (parts[0] === 'team') return { name: 'team', q };
   if (parts[0] === 'p' && parts[1]) return { name: 'detail', pid: parts[1], q };
   return { name: 'home', q };
 }
@@ -156,6 +158,13 @@ function loadScript(src) {
   });
 }
 
+function triggerDownload(url, name) {
+  const a = document.createElement('a');
+  a.href = url + (url.includes('?') ? '&' : '?') + 'download=' + encodeURIComponent(name);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
 function saveBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -219,11 +228,12 @@ async function loadClientPosts() {
   S.posts = await api.select(`posts?${POST_SELECT}&order=scheduled_date.asc,created_at.asc`);
 }
 async function loadAdminOverview() {
-  const [c, p] = await Promise.all([
+  const [c, p, ad] = await Promise.all([
     api.select('clients?select=*&order=business_name.asc'),
     api.select('posts?select=id,client_id,type,scheduled_date,status&order=scheduled_date.asc'),
+    api.select('admins?select=*&order=created_at.asc'),
   ]);
-  S.clients = c; S.allPosts = p;
+  S.clients = c; S.allPosts = p; S.admins = ad;
 }
 async function loadAdminPosts(cid) {
   S.adminPosts[cid] = await api.select(`posts?${POST_SELECT}&client_id=eq.${cid}&order=scheduled_date.asc,created_at.asc`);
@@ -280,6 +290,7 @@ function shell(r) {
   const nav = admin
     ? [
         ['#/admin', 'users', 'Clients', r.name.startsWith('admin'), ''],
+        ['#/team', 'user', 'Team', r.name === 'team', ''],
         ['#/account', 'settings', 'Account', r.name === 'account', ''],
       ]
     : [
@@ -291,7 +302,7 @@ function shell(r) {
       ];
   const name = admin ? 'Be Chosen Studio' : S.client?.business_name || 'Your business';
   const sub = admin ? 'Admin' : S.user?.email || '';
-  const titles = { home: 'Content', detail: 'Content', account: 'Account', admin: 'Clients', 'admin-client': 'Client', 'admin-edit': 'Client' };
+  const titles = { home: 'Content', detail: 'Content', account: 'Account', team: 'Team', admin: 'Clients', 'admin-client': 'Client', 'admin-edit': 'Client' };
   return `<div class="shell ${S.drawer ? 'drawer-open' : ''}">
     <aside class="side">
       <div class="side-top"><a href="${admin ? '#/admin' : '#/'}" class="brand"><img src="assets/logo.png" alt="Be Chosen Studio" /></a>
@@ -319,7 +330,7 @@ async function render() {
     $('#app').innerHTML = `<div class="login"><div class="login-card"><img class="login-logo" src="assets/logo.png" alt="" /><h1>Almost there</h1><p class="muted">Your login works, but no workspace is linked to it yet. Please contact Be Chosen Studio.</p><button class="btn block" id="lo">Sign out</button></div></div>`;
     $('#lo').onclick = logout; return;
   }
-  if (S.role === 'admin' && !r.name.startsWith('admin') && r.name !== 'account') { location.hash = '#/admin'; return; }
+  if (S.role === 'admin' && !r.name.startsWith('admin') && r.name !== 'account' && r.name !== 'team') { location.hash = '#/admin'; return; }
   if (S.role === 'client' && r.name.startsWith('admin')) { location.hash = '#/'; return; }
 
   if (r.name === 'admin-client' || r.name === 'admin-edit') {
@@ -334,6 +345,7 @@ async function render() {
   if (r.name === 'home' || r.name === 'detail') main.innerHTML = viewHome();
   else if (r.name === 'account') main.innerHTML = viewAccount();
   else if (r.name === 'admin') main.innerHTML = viewAdminClients();
+  else if (r.name === 'team') main.innerHTML = viewTeam();
   else if (r.name === 'admin-client' || r.name === 'admin-edit') main.innerHTML = viewAdminClient(r.cid);
   if (r.name !== 'detail' && r.name !== 'admin-edit') lastViewKey = viewKey;
   scrollTo(0, keep);
@@ -476,10 +488,7 @@ async function downloadPost(p) {
   const urls = await api.signUrls(media.map((m) => m.path));
   const base = `${slug(S.client.business_name)}-${p.scheduled_date}-${p.type}`;
   if (media.length === 1) {
-    const ext = media[0].path.split('.').pop();
-    const a = document.createElement('a');
-    a.href = urls[media[0].path] + '&download=' + encodeURIComponent(`${base}.${ext}`);
-    document.body.appendChild(a); a.click(); a.remove();
+    triggerDownload(urls[media[0].path], `${base}.${media[0].path.split('.').pop()}`);
   } else {
     toast('Preparing your zip…');
     await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
@@ -581,6 +590,30 @@ function newClientModal() {
         <button type="button" class="btn" id="copycred">${icon('copy', 16)}Copy details</button>`,
         onSubmit: async (_, c2) => { c2(); location.hash = `#/admin/${res.client.id}`; } })
         .querySelector('#copycred').onclick = async () => { await copyText(`Be Chosen Studio login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`); toast('Copied'); };
+    },
+  });
+}
+
+/* ====================== admin: team ====================== */
+function viewTeam() {
+  const rows = S.admins.map((ad) => {
+    const me = ad.user_id === S.user?.id;
+    return `<div class="trow"><span class="avatar">${esc((ad.email || '?')[0].toUpperCase())}</span><div class="cinfo"><b>${esc(ad.email || 'Admin')}${me ? ' <em class="you">You</em>' : ''}</b><small>Admin · full access</small></div>
+      ${me ? '' : `<button class="btn sm" data-act="admin-reset" data-id="${ad.user_id}">${icon('key-round', 15)}Reset password</button><button class="icon-btn sm danger-ghost" data-act="admin-del" data-id="${ad.user_id}" aria-label="Remove admin">${icon('trash-2', 16)}</button>`}</div>`;
+  }).join('');
+  return `<div class="page narrow"><div class="page-head"><div><h1>Team</h1><p class="muted">Admins can create clients and manage all content.</p></div>
+    <button class="btn primary" data-act="new-admin">${icon('plus', 18)}Add admin</button></div><section class="card">${rows}</section></div>`;
+}
+
+function newAdminModal() {
+  modal({
+    title: 'Add admin', submit: 'Create admin',
+    body: `<label class="field"><span>Email</span><input name="email" type="email" required placeholder="name@bechosenstudio.co.uk" /></label>
+      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share this with them. They can change it in Account.</small></label>`,
+    onSubmit: async (v, close) => {
+      await api.adminApi('create_admin', v);
+      await loadAdminOverview(); close(); await copyText(`Be Chosen Studio admin login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`);
+      toast('Admin created. Login details copied'); render();
     },
   });
 }
@@ -814,8 +847,7 @@ document.addEventListener('click', async (e) => {
       case 'dl-one': {
         const p = S.posts.find((x) => x.id === r.pid), m = mediaOf(p)[+el.dataset.i];
         const u = (await api.signUrls([m.path]))[m.path];
-        const a = document.createElement('a'); a.href = u + '&download=' + encodeURIComponent(`${slug(S.client.business_name)}-${p.scheduled_date}-slide-${+el.dataset.i + 1}.${m.path.split('.').pop()}`);
-        document.body.appendChild(a); a.click(); a.remove(); break;
+        triggerDownload(u, `${slug(S.client.business_name)}-${p.scheduled_date}-slide-${+el.dataset.i + 1}.${m.path.split('.').pop()}`); break;
       }
       case 'share': { el.disabled = true; try { await sharePost(S.posts.find((x) => x.id === r.pid)); } catch (ex) { if (ex.name !== 'AbortError') toast(ex.message, 'err'); } finally { el.disabled = false; } break; }
       case 'mark': await setPosted(S.posts.find((x) => x.id === r.pid), true); break;
@@ -823,6 +855,20 @@ document.addEventListener('click', async (e) => {
 
       // admin
       case 'new-client': newClientModal(); break;
+      case 'new-admin': newAdminModal(); break;
+      case 'admin-reset': {
+        const uid_ = el.dataset.id;
+        modal({ title: 'Reset admin password', submit: 'Set password', body: `<label class="field"><span>New password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div></label>`,
+          onSubmit: async (v, close) => { await api.adminApi('reset_admin_password', { user_id: uid_, password: v.password }); close(); await copyText(v.password); toast('Password updated and copied'); } });
+        break;
+      }
+      case 'admin-del': {
+        const ad = S.admins.find((x) => x.user_id === el.dataset.id);
+        if (await confirmModal(`Remove ${ad?.email || 'this admin'}?`, 'They will lose all admin access and their login will be deleted.', 'Remove admin')) {
+          try { await api.adminApi('delete_admin', { user_id: el.dataset.id }); await loadAdminOverview(); render(); toast('Admin removed'); } catch (ex) { toast(ex.message, 'err'); }
+        }
+        break;
+      }
       case 'acal-prev': case 'acal-next': { const d = new Date(S.adminMonth.y, S.adminMonth.m + (act === 'acal-next' ? 1 : -1), 1); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
       case 'acal-day': S.adminDate = el.dataset.date; { const d = parseYmd(S.adminDate); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; } render(); break;
       case 'reset-pw': {
