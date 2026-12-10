@@ -1,0 +1,878 @@
+import * as api from './api.js';
+import { icon } from './icons.js';
+import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText } from './util.js';
+
+/* ====================== constants ====================== */
+const TYPES = {
+  reel: { label: 'Reel', plural: 'Reels', icon: 'circle-play', hint: 'One 9:16 video (MP4 recommended)' },
+  post: { label: 'Post', plural: 'Posts', icon: 'image', hint: 'One image' },
+  carousel: { label: 'Carousel', plural: 'Carousels', icon: 'gallery-horizontal', hint: '2 to 10 images, in order' },
+};
+const CAPS = [
+  ['caption_instagram', 'Instagram caption', 'Instagram'],
+  ['caption_tiktok', 'TikTok caption', 'TikTok'],
+  ['caption_facebook', 'Facebook caption', 'Facebook'],
+  ['caption_linkedin', 'LinkedIn caption', 'LinkedIn'],
+  ['caption_pinned', 'Pinned comment', 'Pinned comment'],
+  ['hashtags', 'Hashtags', 'Hashtags'],
+];
+const MAX_BYTES = 200 * 1024 * 1024;
+
+/* ====================== state ====================== */
+const now0 = new Date();
+const S = {
+  role: null, // 'admin' | 'client' | 'none'
+  user: null,
+  client: null,
+  posts: [],
+  filter: 'all',
+  weekStart: mondayOf(now0),
+  month: { y: now0.getFullYear(), m: now0.getMonth() },
+  tab: 'week',
+  clients: [],
+  allPosts: [],
+  adminPosts: {},
+  adminMonth: { y: now0.getFullYear(), m: now0.getMonth() },
+  adminDate: ymd(now0),
+  drawer: false,
+  menu: false,
+  canBack: false,
+};
+let E = null; // admin editor state
+let renderSeq = 0;
+let lastViewKey = '';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const todayStr = () => ymd(new Date());
+
+/* ====================== helpers ====================== */
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = `toast ${kind}`;
+  t.innerHTML = (kind === 'err' ? icon('alert-circle', 18) : icon('circle-check', 18)) + `<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.classList.add('out'), 2600);
+  setTimeout(() => t.remove(), 3000);
+}
+
+function route() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  const [p, qs] = h.split('?');
+  const parts = p.split('/').filter(Boolean);
+  const q = new URLSearchParams(qs || '');
+  if (parts[0] === 'admin') {
+    if (parts[2] === 'edit') return { name: 'admin-edit', cid: parts[1], pid: parts[3], q };
+    if (parts[1]) return { name: 'admin-client', cid: parts[1], q };
+    return { name: 'admin', q };
+  }
+  if (parts[0] === 'account') return { name: 'account', q };
+  if (parts[0] === 'p' && parts[1]) return { name: 'detail', pid: parts[1], q };
+  return { name: 'home', q };
+}
+
+const mediaOf = (p) => (p.post_media || []).filter((m) => m.kind !== 'thumb').sort((a, b) => a.position - b.position);
+const thumbOf = (p) => {
+  const t = (p.post_media || []).find((m) => m.kind === 'thumb');
+  if (t) return t.path;
+  const i = mediaOf(p).find((m) => m.kind === 'image');
+  return i ? i.path : null;
+};
+const snippet = (p) => (p.caption_instagram || p.caption_tiktok || p.caption_facebook || p.caption_linkedin || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+
+function status(p) {
+  const t = todayStr();
+  if (p.status === 'posted') return { key: 'posted', label: 'Posted', icon: 'circle-check' };
+  if (p.scheduled_date < t) return { key: 'overdue', label: 'Overdue', icon: 'alert-circle' };
+  if (p.scheduled_date === t) return { key: 'today', label: 'Due today', icon: 'clock' };
+  return { key: 'upcoming', label: 'Upcoming', icon: 'calendar' };
+}
+const statusPill = (p) => {
+  const s = status(p);
+  return `<span class="pill ${s.key}">${icon(s.icon, 13)}${s.label}</span>`;
+};
+const typeChip = (t) => `<span class="chip t-${t}">${icon(TYPES[t].icon, 13)}${TYPES[t].label}</span>`;
+
+function monthStats(posts, y, m) {
+  const items = posts.filter((p) => { const d = parseYmd(p.scheduled_date); return d.getFullYear() === y && d.getMonth() === m; });
+  return { total: items.length, done: items.filter((p) => p.status === 'posted').length };
+}
+
+function weekStreak(posts) {
+  const today = todayStr();
+  const thisWeek = ymd(mondayOf(new Date()));
+  const byWeek = {};
+  posts.forEach((p) => { (byWeek[ymd(mondayOf(parseYmd(p.scheduled_date)))] ||= []).push(p); });
+  let n = 0;
+  for (const k of Object.keys(byWeek).sort().reverse()) {
+    if (k > thisWeek) continue;
+    const items = byWeek[k];
+    const all = items.every((p) => p.status === 'posted');
+    if (k === thisWeek) {
+      if (items.filter((p) => p.scheduled_date <= today).some((p) => p.status !== 'posted')) break;
+      if (all) n++;
+      continue;
+    }
+    if (!all) break;
+    n++;
+  }
+  return n;
+}
+
+function monthCells(y, m) {
+  const first = new Date(y, m, 1);
+  const start = mondayOf(first);
+  const last = new Date(y, m + 1, 0);
+  const weeks = Math.ceil(((last - start) / 86400000 + 1) / 7);
+  return Array.from({ length: weeks * 7 }, (_, i) => addDays(start, i));
+}
+
+function weekRange(ws) {
+  const we = addDays(ws, 6);
+  return ws.getMonth() === we.getMonth()
+    ? `${ws.getDate()} – ${we.getDate()} ${MON3[we.getMonth()]}`
+    : `${ws.getDate()} ${MON3[ws.getMonth()]} – ${we.getDate()} ${MON3[we.getMonth()]}`;
+}
+const longDate = (s) => { const d = parseYmd(s); return `${DOW[(d.getDay() + 6) % 7]} ${d.getDate()} ${MONTHS[d.getMonth()]}`; };
+
+async function hydrate(root = document) {
+  const els = $$('[data-sign],[data-poster-sign]', root);
+  if (!els.length) return;
+  const paths = els.flatMap((e) => [e.dataset.sign, e.dataset.posterSign]).filter(Boolean);
+  let urls = {};
+  try { urls = await api.signUrls(paths); } catch (e) { return; }
+  els.forEach((e) => {
+    if (e.dataset.sign && urls[e.dataset.sign]) { e.src = urls[e.dataset.sign]; e.removeAttribute('data-sign'); }
+    if (e.dataset.posterSign && urls[e.dataset.posterSign]) { e.poster = urls[e.dataset.posterSign]; e.removeAttribute('data-poster-sign'); }
+  });
+}
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    if ($(`script[src="${src}"]`)) return res();
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src));
+    document.head.appendChild(s);
+  });
+}
+
+function saveBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+/* ====================== modal ====================== */
+function modal({ title, body, submit = 'Save', danger = false, onSubmit, noCancel = false }) {
+  const el = document.createElement('div');
+  el.className = 'modal-wrap';
+  el.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-close aria-label="Close">${icon('x')}</button></div>
+    <form class="modal-body">${body}<p class="form-err" hidden></p>
+      <div class="modal-actions">${noCancel ? '' : '<button type="button" class="btn" data-close>Cancel</button>'}<button class="btn ${danger ? 'danger' : 'primary'}" type="submit">${esc(submit)}</button></div>
+    </form></div>`;
+  document.body.appendChild(el);
+  const close = () => el.remove();
+  el.addEventListener('mousedown', (e) => { if (e.target === el) close(); });
+  el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+  const form = $('form', el);
+  const err = $('.form-err', el);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('[type=submit]', form);
+    btn.disabled = true; err.hidden = true;
+    try { await onSubmit(Object.fromEntries(new FormData(form)), close); }
+    catch (ex) { err.textContent = ex.message || String(ex); err.hidden = false; btn.disabled = false; }
+  });
+  $('[data-gen]', el)?.addEventListener('click', () => { const i = $('[name=password]', el); i.value = genPassword(); i.type = 'text'; });
+  setTimeout(() => $('input,textarea', form)?.focus(), 40);
+  return el;
+}
+const confirmModal = (title, text, label = 'Delete') =>
+  new Promise((resolve) => {
+    let done = false;
+    const el = modal({ title, body: `<p class="muted">${text}</p>`, submit: label, danger: true, onSubmit: async (_, close) => { done = true; close(); resolve(true); } });
+    new MutationObserver((_, o) => { if (!document.body.contains(el)) { o.disconnect(); if (!done) resolve(false); } }).observe(document.body, { childList: true });
+  });
+
+/* ====================== boot / auth ====================== */
+async function loadIdentity() {
+  const u = api.getSession().user;
+  S.user = u;
+  const a = await api.select(`admins?select=user_id&user_id=eq.${u.id}`);
+  if (a.length) {
+    S.role = 'admin';
+    await loadAdminOverview();
+    return;
+  }
+  const c = await api.select(`clients?select=*&user_id=eq.${u.id}`);
+  if (c.length) {
+    S.role = 'client';
+    S.client = c[0];
+    await loadClientPosts();
+  } else S.role = 'none';
+}
+const POST_SELECT = 'select=*,post_media(id,kind,path,position)';
+async function loadClientPosts() {
+  S.posts = await api.select(`posts?${POST_SELECT}&order=scheduled_date.asc,created_at.asc`);
+}
+async function loadAdminOverview() {
+  const [c, p] = await Promise.all([
+    api.select('clients?select=*&order=business_name.asc'),
+    api.select('posts?select=id,client_id,type,scheduled_date,status&order=scheduled_date.asc'),
+  ]);
+  S.clients = c; S.allPosts = p;
+}
+async function loadAdminPosts(cid) {
+  S.adminPosts[cid] = await api.select(`posts?${POST_SELECT}&client_id=eq.${cid}&order=scheduled_date.asc,created_at.asc`);
+}
+
+async function boot() {
+  $('#app').innerHTML = '<div class="splash"><div class="spinner"></div></div>';
+  if (api.getSession()) {
+    try { await loadIdentity(); } catch (e) { await api.signOut(); S.role = null; }
+  }
+  addEventListener('hashchange', () => { S.drawer = false; S.menu = false; render(); });
+  render();
+}
+
+function renderLogin(msg = '') {
+  $('#overlay').innerHTML = '';
+  document.body.classList.remove('lock');
+  $('#app').innerHTML = `<div class="login">
+    <form class="login-card" id="login-form">
+      <img class="login-logo" src="assets/logo.png" alt="Be Chosen Studio" />
+      <h1>Welcome back</h1>
+      <p class="muted">Sign in to see your content calendar and download your posts.</p>
+      <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" inputmode="email" required placeholder="you@business.co.uk" /></label>
+      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required placeholder="Your password" /></label>
+      <p class="form-err" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
+      <button class="btn primary block lg" type="submit">Sign in</button>
+      <p class="tiny muted center">Need access? Ask your Be Chosen Studio contact.</p>
+    </form></div>`;
+  $('#login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, btn = $('button', f), err = $('.form-err', f);
+    btn.disabled = true; btn.textContent = 'Signing in…'; err.hidden = true;
+    try {
+      await api.signIn(f.email.value.trim(), f.password.value);
+      await loadIdentity();
+      location.hash = S.role === 'admin' ? '#/admin' : '#/';
+      render();
+    } catch (ex) {
+      err.textContent = /invalid/i.test(ex.message) ? 'That email or password is not right. Please try again.' : ex.message;
+      err.hidden = false; btn.disabled = false; btn.textContent = 'Sign in';
+    }
+  });
+}
+
+async function logout() {
+  await api.signOut();
+  Object.assign(S, { role: null, user: null, client: null, posts: [], clients: [], allPosts: [], adminPosts: {} });
+  E = null; location.hash = '#/'; render();
+}
+
+/* ====================== shell ====================== */
+function shell(r) {
+  const admin = S.role === 'admin';
+  const nav = admin
+    ? [
+        ['#/admin', 'users', 'Clients', r.name.startsWith('admin'), ''],
+        ['#/account', 'settings', 'Account', r.name === 'account', ''],
+      ]
+    : [
+        ['#/', 'home', 'This week', (r.name === 'home' || r.name === 'detail') && S.filter === 'all', 'all'],
+        ['#/', 'circle-play', 'Reels', S.filter === 'reel' && r.name !== 'account', 'reel'],
+        ['#/', 'image', 'Posts', S.filter === 'post' && r.name !== 'account', 'post'],
+        ['#/', 'gallery-horizontal', 'Carousels', S.filter === 'carousel' && r.name !== 'account', 'carousel'],
+        ['#/account', 'settings', 'Account', r.name === 'account', ''],
+      ];
+  const name = admin ? 'Be Chosen Studio' : S.client?.business_name || 'Your business';
+  const sub = admin ? 'Admin' : S.user?.email || '';
+  const titles = { home: 'Content', detail: 'Content', account: 'Account', admin: 'Clients', 'admin-client': 'Client', 'admin-edit': 'Client' };
+  return `<div class="shell ${S.drawer ? 'drawer-open' : ''}">
+    <aside class="side">
+      <div class="side-top"><a href="${admin ? '#/admin' : '#/'}" class="brand"><img src="assets/logo.png" alt="Be Chosen Studio" /></a>
+        <button class="icon-btn side-close" data-act="drawer" aria-label="Close menu">${icon('x')}</button></div>
+      <nav class="nav">${nav.map(([href, ic, label, on, f]) => `<a class="nav-item ${on ? 'on' : ''}" href="${href}" ${f ? `data-act="filter" data-v="${f}"` : ''}>${icon(ic, 19)}<span>${label}</span></a>`).join('')}</nav>
+      <div class="side-foot">
+        ${S.menu ? `<div class="pop"><a class="nav-item" href="#/account">${icon('settings', 18)}<span>Account settings</span></a><button class="nav-item" data-act="logout">${icon('log-out', 18)}<span>Sign out</span></button></div>` : ''}
+        <button class="user" data-act="menu"><span class="avatar">${esc(name.trim()[0] || 'B').toUpperCase()}</span>
+          <span class="who"><b>${esc(name)}</b><small>${esc(sub)}</small></span>${icon('chevron-up', 16)}</button>
+      </div>
+    </aside>
+    <div class="scrim" data-act="drawer"></div>
+    <div class="content">
+      <header class="topbar"><button class="icon-btn" data-act="drawer" aria-label="Open menu">${icon('menu', 22)}</button><span class="topbar-title">${titles[r.name] || ''}</span><img class="topbar-mark" src="assets/favicon.png" alt="" /></header>
+      <main id="main"></main>
+    </div>
+  </div>`;
+}
+
+async function render() {
+  const seq = ++renderSeq;
+  if (!api.getSession() || !S.role) return renderLogin();
+  let r = route();
+  if (S.role === 'none') {
+    $('#app').innerHTML = `<div class="login"><div class="login-card"><img class="login-logo" src="assets/logo.png" alt="" /><h1>Almost there</h1><p class="muted">Your login works, but no workspace is linked to it yet. Please contact Be Chosen Studio.</p><button class="btn block" id="lo">Sign out</button></div></div>`;
+    $('#lo').onclick = logout; return;
+  }
+  if (S.role === 'admin' && !r.name.startsWith('admin') && r.name !== 'account') { location.hash = '#/admin'; return; }
+  if (S.role === 'client' && r.name.startsWith('admin')) { location.hash = '#/'; return; }
+
+  if (r.name === 'admin-client' || r.name === 'admin-edit') {
+    if (!S.adminPosts[r.cid]) { try { await loadAdminPosts(r.cid); } catch (e) { toast(e.message, 'err'); } if (seq !== renderSeq) return; }
+  }
+
+  $('#app').innerHTML = shell(r);
+  const main = $('#main');
+  const viewKey = r.name === 'detail' || r.name === 'admin-edit' ? lastViewKey || 'x' : r.name + (r.cid || '');
+  const keep = viewKey === lastViewKey ? scrollY : 0;
+
+  if (r.name === 'home' || r.name === 'detail') main.innerHTML = viewHome();
+  else if (r.name === 'account') main.innerHTML = viewAccount();
+  else if (r.name === 'admin') main.innerHTML = viewAdminClients();
+  else if (r.name === 'admin-client' || r.name === 'admin-edit') main.innerHTML = viewAdminClient(r.cid);
+  if (r.name !== 'detail' && r.name !== 'admin-edit') lastViewKey = viewKey;
+  scrollTo(0, keep);
+
+  // overlays
+  const ov = $('#overlay');
+  if (r.name === 'detail') { ov.innerHTML = viewDetail(r.pid); }
+  else if (r.name === 'admin-edit') { ov.innerHTML = viewEditor(r); }
+  else { ov.innerHTML = ''; if (r.name !== 'admin-edit') E = null; }
+  document.body.classList.toggle('lock', !!ov.innerHTML);
+  hydrate();
+}
+
+/* ====================== client: home ====================== */
+function progressCard(posts, y, m) {
+  const { total, done } = monthStats(posts, y, m);
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const streak = weekStreak(posts);
+  const msg = !total ? 'Nothing scheduled this month yet.'
+    : done === 0 ? 'Let’s get the first one out today.'
+    : pct < 50 ? 'Good start. Keep the rhythm going.'
+    : pct < 100 ? 'Over halfway. Keep it up!'
+    : 'Every post is out this month. Brilliant consistency!';
+  const next = posts.filter((p) => p.status !== 'posted').sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))[0];
+  return `<section class="card prog">
+    <div class="prog-top"><div><div class="eyebrow">${MONTHS[m]} progress</div><div class="prog-num"><b>${done}</b><span> of ${total} posted</span></div></div>
+      ${streak ? `<span class="streak" title="Weeks in a row with everything posted">${icon('flame', 16)}${streak}-week streak</span>` : ''}</div>
+    <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
+    <p class="prog-msg">${icon('sparkles', 15)}${msg}</p>
+    ${next ? `<button class="next" data-act="open" data-id="${next.id}"><span class="eyebrow">Next up</span><span class="next-row">${typeChip(next.type)}<b>${esc(next.title || TYPES[next.type].label)}</b><em>${longDate(next.scheduled_date)}</em></span>${icon('chevron-right', 18)}</button>` : ''}
+  </section>`;
+}
+
+function postCard(p) {
+  const tp = thumbOf(p);
+  return `<button class="pcard" data-act="open" data-id="${p.id}">
+    <div class="thumb t-${p.type}">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 26)}
+      ${p.type === 'reel' ? `<span class="thumb-badge">${icon('circle-play', 14)}</span>` : p.type === 'carousel' ? `<span class="thumb-badge">${icon('gallery-horizontal', 14)}</span>` : ''}</div>
+    <div class="pinfo"><div class="pmeta">${typeChip(p.type)}${statusPill(p)}</div>
+      <div class="ptitle">${esc(p.title || TYPES[p.type].label)}</div>
+      ${snippet(p) ? `<div class="psnip">${esc(snippet(p))}</div>` : ''}</div>
+    ${icon('chevron-right', 18, 'chev')}</button>`;
+}
+
+function calendarCard({ y, m, posts, selWeek, selDate, act, cellExtra }) {
+  const t = todayStr();
+  const cells = monthCells(y, m);
+  const wsKey = selWeek ? ymd(selWeek) : null;
+  const by = {};
+  posts.forEach((p) => (by[p.scheduled_date] ||= []).push(p));
+  return `<section class="card cal">
+    <div class="cal-head"><strong>${MONTHS[m]} ${y}</strong><div class="cal-nav">
+      <button class="icon-btn sm" data-act="${act}-prev" aria-label="Previous month">${icon('chevron-left', 18)}</button>
+      <button class="icon-btn sm" data-act="${act}-next" aria-label="Next month">${icon('chevron-right', 18)}</button></div></div>
+    <div class="cal-grid dow">${DOW.map((d) => `<span>${d[0]}</span>`).join('')}</div>
+    <div class="cal-grid days">${cells.map((d) => {
+      const k = ymd(d), items = by[k] || [];
+      const inWeek = wsKey && ymd(mondayOf(d)) === wsKey;
+      return `<button class="cell ${d.getMonth() !== m ? 'dim' : ''} ${k === t ? 'today' : ''} ${inWeek ? 'inweek' : ''} ${k === selDate ? 'sel' : ''}" data-act="${act}-day" data-date="${k}">
+        <span class="cn">${d.getDate()}</span>${cellExtra ? cellExtra(items) : `<i class="dots">${items.slice(0, 3).map((p) => `<b class="dot t-${p.type} ${p.status === 'posted' ? 'done' : ''}"></b>`).join('')}</i>`}</button>`;
+    }).join('')}</div>
+    <div class="legend"><span><b class="dot t-reel"></b>Reel</span><span><b class="dot t-post"></b>Post</span><span><b class="dot t-carousel"></b>Carousel</span><span><b class="dot done"></b>Posted</span></div>
+  </section>`;
+}
+
+function viewHome() {
+  const ws = S.weekStart, thisWk = ymd(mondayOf(new Date())) === ymd(ws);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const list = S.posts.filter((p) => S.filter === 'all' || p.type === S.filter);
+  const t = todayStr();
+  const counts = { all: S.posts.length };
+  Object.keys(TYPES).forEach((k) => (counts[k] = S.posts.filter((p) => p.type === k).length));
+  const groups = days.map((d) => {
+    const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
+    if (!items.length) return '';
+    return `<div class="day" id="day-${k}"><div class="day-label"><span class="dow">${DOW[(d.getDay() + 6) % 7]}</span><span class="dnum">${d.getDate()}</span>${k === t ? '<span class="tag">Today</span>' : ''}</div><div class="cards">${items.map(postCard).join('')}</div></div>`;
+  }).join('');
+  const empty = `<div class="empty">${icon('calendar', 28)}<h3>Nothing scheduled this week</h3><p class="muted">Use the calendar to jump to another week, or check back soon. New content is added by your Be Chosen Studio team.</p></div>`;
+  return `<div class="home" data-tab="${S.tab}">
+    <div class="prog-slot">${progressCard(S.posts, S.month.y, S.month.m)}</div>
+    <div class="tabs seg"><button class="${S.tab === 'week' ? 'on' : ''}" data-act="tab" data-v="week">${icon('home', 16)}Week</button><button class="${S.tab === 'month' ? 'on' : ''}" data-act="tab" data-v="month">${icon('calendar', 16)}Calendar</button></div>
+    <section class="week">
+      <div class="week-head"><div><h1>${thisWk ? 'This week' : weekRange(ws)}</h1><p class="muted">${thisWk ? weekRange(ws) : 'Week view'}</p></div>
+        <div class="week-nav"><button class="icon-btn" data-act="week-prev" aria-label="Previous week">${icon('chevron-left')}</button>${thisWk ? '' : '<button class="btn sm" data-act="week-today">Today</button>'}<button class="icon-btn" data-act="week-next" aria-label="Next week">${icon('chevron-right')}</button></div></div>
+      <div class="chips-row">${[['all', 'All', 'sparkles'], ...Object.entries(TYPES).map(([k, v]) => [k, v.plural, v.icon])].map(([k, l, ic]) => `<button class="fchip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${icon(ic, 15)}${l}<em>${counts[k]}</em></button>`).join('')}</div>
+      ${groups || empty}
+    </section>
+    <div class="cal-slot">${calendarCard({ y: S.month.y, m: S.month.m, posts: list, selWeek: ws, act: 'cal' })}</div>
+  </div>`;
+}
+
+/* ====================== client: detail ====================== */
+function captionRows(p) {
+  const rows = CAPS.filter(([k]) => (p[k] || '').trim());
+  if (!rows.length) return '<p class="muted">No captions were added for this one.</p>';
+  return rows.map(([k, label]) => `<div class="cap">
+    <div class="cap-head"><span>${icon(k === 'hashtags' ? 'hash' : k === 'caption_pinned' ? 'pin' : 'message-square', 15)}${label}</span>
+      <button class="btn sm" data-act="copy" data-k="${k}" data-label="${esc(label)}">${icon('copy', 15)}Copy</button></div>
+    <div class="cap-text">${esc(p[k])}</div></div>`).join('');
+}
+
+function viewDetail(pid) {
+  const p = S.posts.find((x) => x.id === pid);
+  if (!p) return `<div class="sheet"><div class="sheet-card"><div class="sheet-bar"><button class="icon-btn" data-act="close">${icon('x')}</button></div><div class="empty"><h3>We couldn’t find that item</h3></div></div></div>`;
+  const media = mediaOf(p);
+  const canShare = !!navigator.canShare;
+  let viewer = '';
+  if (p.type === 'reel') {
+    const m = media.find((x) => x.kind === 'video');
+    viewer = m ? `<div class="viewer reel"><video controls playsinline preload="metadata" data-sign="${esc(m.path)}" ${thumbOf(p) ? `data-poster-sign="${esc(thumbOf(p))}"` : ''}></video></div>` : '<div class="viewer reel none">Video not uploaded yet</div>';
+  } else if (p.type === 'post') {
+    const m = media[0];
+    viewer = m ? `<div class="viewer"><img data-sign="${esc(m.path)}" alt="" /></div>` : '<div class="viewer none">Image not uploaded yet</div>';
+  } else {
+    viewer = media.length ? `<div class="viewer car"><div class="slider" id="slider">${media.map((m, i) => `<div class="slide"><img data-sign="${esc(m.path)}" alt="Slide ${i + 1}" /><button class="slide-dl" data-act="dl-one" data-i="${i}" aria-label="Download slide ${i + 1}">${icon('download', 16)}</button></div>`).join('')}</div><div class="car-count" id="car-count">1 / ${media.length}</div></div>` : '<div class="viewer none">Images not uploaded yet</div>';
+  }
+  const dlLabel = p.type === 'carousel' && media.length > 1 ? 'Download all' : 'Download';
+  return `<div class="sheet" data-pid="${p.id}"><div class="sheet-card detail">
+    <div class="sheet-bar"><button class="icon-btn" data-act="close" aria-label="Close">${icon('chevron-left', 22)}</button><span class="sheet-title">${typeChip(p.type)}<span>${longDate(p.scheduled_date)}</span></span><span>${statusPill(p)}</span></div>
+    <div class="sheet-body">
+      <div class="d-media">${viewer}</div>
+      <div class="d-info">
+        <h2>${esc(p.title || TYPES[p.type].label)}</h2>
+        <div class="actions">
+          <button class="btn primary" data-act="download" ${media.length ? '' : 'disabled'}>${icon('download', 18)}${dlLabel}</button>
+          ${canShare && media.length ? `<button class="btn" data-act="share">${icon('share-2', 18)}Share</button>` : ''}
+          ${p.status === 'posted'
+            ? `<button class="btn done" data-act="unpost">${icon('circle-check', 18)}Posted</button>`
+            : `<button class="btn ${S.justDownloaded === p.id ? 'accent' : ''}" data-act="mark">${icon('check', 18)}Mark as posted</button>`}
+        </div>
+        ${p.notes ? `<div class="note">${icon('info', 16)}<p>${esc(p.notes)}</p></div>` : ''}
+        <h3 class="h-sec">Captions</h3>
+        <div class="caps">${captionRows(p)}</div>
+      </div></div></div></div>`;
+}
+
+async function downloadPost(p) {
+  const media = mediaOf(p);
+  if (!media.length) return;
+  const urls = await api.signUrls(media.map((m) => m.path));
+  const base = `${slug(S.client.business_name)}-${p.scheduled_date}-${p.type}`;
+  if (media.length === 1) {
+    const ext = media[0].path.split('.').pop();
+    const a = document.createElement('a');
+    a.href = urls[media[0].path] + '&download=' + encodeURIComponent(`${base}.${ext}`);
+    document.body.appendChild(a); a.click(); a.remove();
+  } else {
+    toast('Preparing your zip…');
+    await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+    const zip = new JSZip();
+    await Promise.all(media.map(async (m, i) => {
+      const r = await fetch(urls[m.path]);
+      if (!r.ok) throw new Error('Could not fetch slide ' + (i + 1));
+      zip.file(`${base}-${String(i + 1).padStart(2, '0')}.${m.path.split('.').pop()}`, await r.blob());
+    }));
+    saveBlob(await zip.generateAsync({ type: 'blob' }), `${base}.zip`);
+  }
+  S.justDownloaded = p.id;
+  toast('Download started');
+  const pid = route().pid;
+  if (pid === p.id) { const mk = $('[data-act=mark]'); mk?.classList.add('accent'); }
+}
+
+async function sharePost(p) {
+  const media = mediaOf(p);
+  const urls = await api.signUrls(media.map((m) => m.path));
+  const base = `${slug(S.client.business_name)}-${p.scheduled_date}-${p.type}`;
+  const files = await Promise.all(media.map(async (m, i) => {
+    const b = await (await fetch(urls[m.path])).blob();
+    return new File([b], `${base}-${i + 1}.${m.path.split('.').pop()}`, { type: b.type });
+  }));
+  if (!navigator.canShare({ files })) throw new Error('Sharing files isn’t supported on this device. Use Download instead.');
+  await navigator.share({ files, title: p.title || TYPES[p.type].label });
+  S.justDownloaded = p.id;
+}
+
+async function setPosted(p, posted) {
+  await api.rpc('set_post_status', { p_post_id: p.id, p_posted: posted });
+  p.status = posted ? 'posted' : 'scheduled';
+  p.posted_at = posted ? new Date().toISOString() : null;
+  toast(posted ? 'Marked as posted. Nice work!' : 'Moved back to scheduled');
+  S.justDownloaded = null;
+  render();
+}
+
+/* ====================== account ====================== */
+function viewAccount() {
+  const admin = S.role === 'admin';
+  return `<div class="page narrow"><h1>Account</h1><p class="muted">${esc(S.user?.email || '')}</p>
+    <section class="card pad"><h3>${admin ? 'Change email or password' : 'Change password'}</h3>
+    <form id="acct" class="stack">
+      ${admin ? `<label class="field"><span>Email</span><input name="email" type="email" value="${esc(S.user?.email || '')}" required /></label>` : ''}
+      <label class="field"><span>New password</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${admin ? 'Leave blank to keep current' : 'At least 8 characters'}" ${admin ? '' : 'required'} /></label>
+      <p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save changes</button></div></form></section>
+    <section class="card pad"><h3>Sign out</h3><p class="muted">You’ll need your email and password to sign back in.</p><button class="btn" data-act="logout">${icon('log-out', 18)}Sign out</button></section></div>`;
+}
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'acct') return;
+  e.preventDefault();
+  const f = e.target, err = $('.form-err', f), btn = $('button', f);
+  btn.disabled = true; err.hidden = true;
+  try {
+    if (S.role === 'admin') {
+      const body = {};
+      if (f.email.value.trim().toLowerCase() !== (S.user.email || '').toLowerCase()) body.email = f.email.value.trim();
+      if (f.password.value) body.password = f.password.value;
+      if (!Object.keys(body).length) throw new Error('Nothing to change.');
+      await api.adminApi('update_self', body);
+      await api.refreshSession(); S.user = api.getSession().user;
+    } else await api.changeOwnPassword(f.password.value);
+    f.password.value = ''; toast('Saved');
+  } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  btn.disabled = false;
+});
+
+/* ====================== admin: clients ====================== */
+function viewAdminClients() {
+  const y = now0.getFullYear(), m = now0.getMonth();
+  const cards = S.clients.map((c) => {
+    const items = S.allPosts.filter((p) => p.client_id === c.id);
+    const { total, done } = monthStats(items, y, m);
+    const next = items.filter((p) => p.status !== 'posted' && p.scheduled_date >= todayStr())[0];
+    const overdue = items.filter((p) => p.status !== 'posted' && p.scheduled_date < todayStr()).length;
+    return `<a class="ccard" href="#/admin/${c.id}"><span class="avatar lg">${esc(c.business_name[0].toUpperCase())}</span>
+      <div class="cinfo"><b>${esc(c.business_name)}</b><small>${esc(c.contact_email || '')}</small>
+        <div class="mini"><div class="bar sm"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div><span>${done}/${total} posted in ${MON3[m]}</span></div>
+        <div class="cmeta">${next ? `<span>${icon('calendar', 14)}Next: ${longDate(next.scheduled_date)}</span>` : '<span class="muted">Nothing upcoming</span>'}${overdue ? `<span class="warn">${icon('alert-circle', 14)}${overdue} overdue</span>` : ''}</div></div>${icon('chevron-right', 18, 'chev')}</a>`;
+  }).join('');
+  return `<div class="page"><div class="page-head"><div><h1>Clients</h1><p class="muted">${S.clients.length} ${S.clients.length === 1 ? 'business' : 'businesses'}</p></div>
+    <button class="btn primary" data-act="new-client">${icon('plus', 18)}New client</button></div>
+    ${cards ? `<div class="ccards">${cards}</div>` : `<div class="empty">${icon('users', 28)}<h3>No clients yet</h3><p class="muted">Add your first client to create their login and start scheduling content.</p><button class="btn primary" data-act="new-client">${icon('plus', 18)}New client</button></div>`}</div>`;
+}
+
+function newClientModal() {
+  modal({
+    title: 'New client', submit: 'Create client',
+    body: `<label class="field"><span>Business name</span><input name="business_name" required placeholder="e.g. Mama’s Finest" /></label>
+      <label class="field"><span>Login email</span><input name="email" type="email" required placeholder="owner@business.co.uk" /></label>
+      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share this with the client. They can change it in Account.</small></label>`,
+    onSubmit: async (v, close) => {
+      const res = await api.adminApi('create_client', v);
+      await loadAdminOverview(); close(); toast('Client created');
+      modal({ title: 'Share these login details', submit: 'Done', noCancel: true,
+        body: `<p class="muted">Send this to ${esc(v.business_name)}. The password won’t be shown again.</p><div class="cred"><div><span>Website</span><b>${esc(location.host)}</b></div><div><span>Email</span><b>${esc(v.email)}</b></div><div><span>Password</span><b>${esc(v.password)}</b></div></div>
+        <button type="button" class="btn" id="copycred">${icon('copy', 16)}Copy details</button>`,
+        onSubmit: async (_, c2) => { c2(); location.hash = `#/admin/${res.client.id}`; } })
+        .querySelector('#copycred').onclick = async () => { await copyText(`Be Chosen Studio login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`); toast('Copied'); };
+    },
+  });
+}
+
+/* ====================== admin: client page ====================== */
+function viewAdminClient(cid) {
+  const c = S.clients.find((x) => x.id === cid);
+  if (!c) return `<div class="page"><a class="back" href="#/admin">${icon('chevron-left', 18)}Clients</a><div class="empty"><h3>Client not found</h3></div></div>`;
+  const posts = S.adminPosts[cid] || [];
+  const { y, m } = S.adminMonth;
+  const { total, done } = monthStats(posts, y, m);
+  const dayItems = posts.filter((p) => p.scheduled_date === S.adminDate);
+  const cellExtra = (items) => `<span class="chipcol">${items.slice(0, 3).map((p) => `<b class="mchip t-${p.type} ${p.status === 'posted' ? 'done' : ''}">${icon(TYPES[p.type].icon, 11)}</b>`).join('')}${items.length > 3 ? `<em>+${items.length - 3}</em>` : ''}</span>`;
+  return `<div class="page wide" data-cid="${cid}">
+    <a class="back" href="#/admin">${icon('chevron-left', 18)}Clients</a>
+    <div class="page-head"><div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p></div>
+      <div class="row gap"><button class="btn" data-act="reset-pw">${icon('key-round', 16)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 16)}Edit</button><button class="btn danger-ghost" data-act="del-client">${icon('trash-2', 16)}</button></div></div>
+    <div class="ac-grid">
+      ${calendarCard({ y, m, posts, selDate: S.adminDate, act: 'acal', cellExtra })}
+      <aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
+        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img data-sign="${esc(thumbOf(p))}" alt="" />` : icon(TYPES[p.type].icon, 18)}</span><span class="mi"><b>${esc(p.title || TYPES[p.type].label)}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 16, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
+        <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${icon(v.icon, 18)}${v.label}</a>`).join('')}</div>
+      </aside></div></div>`;
+}
+
+/* ====================== admin: editor ====================== */
+function initEditor(r) {
+  const key = `${r.cid}/${r.pid}`;
+  if (E && E.key === key) return;
+  const posts = S.adminPosts[r.cid] || [];
+  if (r.pid === 'new') {
+    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
+    CAPS.forEach(([k]) => (E[k] = ''));
+  } else {
+    const p = posts.find((x) => x.id === r.pid);
+    if (!p) { E = null; return; }
+    E = { key, cid: r.cid, id: p.id, type: p.type, date: p.scheduled_date, title: p.title || '', notes: p.notes || '', removed: [], dirty: false, saving: false, prog: null,
+      media: mediaOf(p).map((m) => ({ id: m.id, path: m.path, kind: m.kind, existing: true })),
+      thumbs: (p.post_media || []).filter((m) => m.kind === 'thumb') };
+    CAPS.forEach(([k]) => (E[k] = p[k] || ''));
+    E.firstId = E.media[0]?.id;
+  }
+}
+
+function viewEditor(r) {
+  initEditor(r);
+  if (!E) return `<div class="sheet"><div class="sheet-card"><div class="sheet-bar"><button class="icon-btn" data-act="close-edit">${icon('x')}</button></div><div class="empty"><h3>Item not found</h3></div></div></div>`;
+  const c = S.clients.find((x) => x.id === E.cid);
+  const accept = E.type === 'reel' ? 'video/mp4,video/quicktime,video/webm' : 'image/jpeg,image/png,image/webp';
+  const single = E.type !== 'carousel';
+  const full = single && E.media.length >= 1;
+  const mediaHtml = E.media.map((m, i) => `<div class="mitem">
+      <div class="mprev">${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}" muted playsinline></video>` : icon('video', 22)) : `<img ${m.preview ? `src="${m.preview}"` : `data-sign="${esc(m.path)}"`} alt="" />`}</div>
+      <div class="mmeta"><b>${m.file ? esc(m.file.name) : esc(m.path.split('/').pop())}</b><small>${m.file ? fmtBytes(m.file.size) : 'Uploaded'} · ${E.type === 'carousel' ? `Slide ${i + 1}` : m.kind}</small></div>
+      <div class="mact">${E.type === 'carousel' ? `<button type="button" class="icon-btn sm" data-act="m-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('arrow-up', 16)}</button><button type="button" class="icon-btn sm" data-act="m-down" data-i="${i}" ${i === E.media.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('arrow-down', 16)}</button>` : ''}<button type="button" class="icon-btn sm" data-act="m-del" data-i="${i}" aria-label="Remove">${icon('trash-2', 16)}</button></div></div>`).join('');
+  return `<div class="sheet"><div class="sheet-card editor">
+    <div class="sheet-bar"><button class="icon-btn" data-act="close-edit" aria-label="Close">${icon('x', 22)}</button><span class="sheet-title"><b>${E.id ? 'Edit content' : 'New content'}</b><small>${esc(c?.business_name || '')}</small></span><span></span></div>
+    <form class="sheet-body ed" id="editor" autocomplete="off">
+      <div class="seg wide">${Object.entries(TYPES).map(([k, v]) => `<button type="button" class="${E.type === k ? 'on' : ''}" data-act="ed-type" data-v="${k}" ${E.id ? 'disabled' : ''}>${icon(v.icon, 16)}${v.label}</button>`).join('')}</div>
+      <div class="grid2"><label class="field"><span>Post date</span><input type="date" data-f="date" value="${E.date}" required /></label>
+        <label class="field"><span>Title <small>(only the client sees this)</small></span><input data-f="title" value="${esc(E.title)}" placeholder="e.g. Spring offer" /></label></div>
+      <div class="field"><span>${E.type === 'reel' ? 'Reel video' : E.type === 'post' ? 'Image' : 'Carousel images'} <small>${TYPES[E.type].hint}</small></span>
+        <div class="mlist">${mediaHtml}</div>
+        ${full ? '' : `<label class="drop" id="drop">${icon('upload', 22)}<b>${E.type === 'carousel' ? 'Add images' : 'Choose file'}</b><small>or drag and drop here</small>
+          <input type="file" id="files" accept="${accept}" ${single ? '' : 'multiple'} hidden /></label>`}
+      </div>
+      <h3 class="h-sec">Captions</h3>
+      ${CAPS.map(([k, label]) => `<label class="field"><span>${label}</span><textarea data-f="${k}" rows="${k === 'hashtags' || k === 'caption_pinned' ? 2 : 4}">${esc(E[k])}</textarea></label>`).join('')}
+      <label class="field"><span>Note for the client <small>(e.g. best time to post)</small></span><textarea data-f="notes" rows="2">${esc(E.notes)}</textarea></label>
+      <p class="form-err" id="ed-err" hidden></p>
+      ${E.prog ? `<div class="upl"><div class="bar"><i style="width:${E.prog.pct}%"></i></div><small>${esc(E.prog.text)}</small></div>` : ''}
+      <div class="ed-actions">${E.id ? `<button type="button" class="btn danger-ghost" data-act="ed-del" ${E.saving ? 'disabled' : ''}>${icon('trash-2', 16)}Delete</button>` : '<span></span>'}
+        <div class="row gap"><button type="button" class="btn" data-act="close-edit" ${E.saving ? 'disabled' : ''}>Cancel</button><button type="submit" class="btn primary" ${E.saving ? 'disabled' : ''}>${E.saving ? 'Saving…' : E.id ? 'Save changes' : 'Add to calendar'}</button></div></div>
+    </form></div></div>`;
+}
+
+function rerenderEditor() {
+  const ov = $('#overlay');
+  const body = $('.sheet-body', ov);
+  const y = body?.scrollTop || 0;
+  ov.innerHTML = viewEditor(route());
+  const b2 = $('.sheet-body', ov); if (b2) b2.scrollTop = y;
+  hydrate(ov);
+}
+
+function addFiles(list) {
+  const files = [...list];
+  const want = E.type === 'reel' ? 'video/' : 'image/';
+  for (const f of files) {
+    if (!f.type.startsWith(want)) { toast(`${f.name}: wrong file type for a ${TYPES[E.type].label.toLowerCase()}`, 'err'); continue; }
+    if (f.size > MAX_BYTES) { toast(`${f.name} is over 200 MB`, 'err'); continue; }
+    if (E.type !== 'carousel' && E.media.length >= 1) break;
+    if (E.type === 'carousel' && E.media.length >= 10) { toast('A carousel can have up to 10 images', 'err'); break; }
+    E.media.push({ file: f, kind: want === 'video/' ? 'video' : 'image', preview: URL.createObjectURL(f) });
+    E.dirty = true;
+  }
+  rerenderEditor();
+}
+
+async function makeThumb(src, isVideo) {
+  const W = 480;
+  const draw = (el, w, h) => {
+    const k = Math.min(1, W / w), c = document.createElement('canvas');
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+    return new Promise((res) => c.toBlob(res, 'image/jpeg', 0.82));
+  };
+  if (!isVideo) {
+    const img = new Image(); img.crossOrigin = 'anonymous'; img.src = src;
+    await img.decode();
+    return draw(img, img.naturalWidth, img.naturalHeight);
+  }
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous'; v.src = src;
+  await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('video')); setTimeout(() => rej(new Error('timeout')), 15000); });
+  v.currentTime = Math.min(1, (v.duration || 2) / 2);
+  await new Promise((res) => { v.onseeked = res; setTimeout(res, 4000); });
+  return draw(v, v.videoWidth, v.videoHeight);
+}
+
+async function saveEditor() {
+  const err = $('#ed-err');
+  const fail = (m) => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
+  err.hidden = true;
+  if (!E.date) return fail('Please choose a post date.');
+  const n = E.media.length;
+  if (E.type === 'carousel' && n < 2) return fail('A carousel needs at least 2 images.');
+  if (E.type !== 'carousel' && n !== 1) return fail(E.type === 'reel' ? 'Please add the reel video.' : 'Please add the image.');
+
+  E.saving = true; E.prog = { pct: 2, text: 'Saving…' }; rerenderEditor();
+  const row = { type: E.type, title: E.title.trim(), scheduled_date: E.date, notes: E.notes.trim() || null };
+  CAPS.forEach(([k]) => (row[k] = E[k].trim() || null));
+  const uploaded = [];
+  let post, created = false;
+  try {
+    if (E.id) { [post] = await api.update('posts', `id=eq.${E.id}`, row); }
+    else { [post] = await api.insert('posts', { ...row, client_id: E.cid }); created = true; }
+
+    const newFiles = E.media.filter((m) => m.file);
+    const totalBytes = newFiles.reduce((s, m) => s + m.file.size, 0) || 1;
+    let doneBytes = 0, fileNo = 0;
+    for (let i = 0; i < E.media.length; i++) {
+      const m = E.media[i];
+      if (m.file) {
+        fileNo++;
+        const path = `${E.cid}/${post.id}/${uid()}.${extOf(m.file)}`;
+        const base = doneBytes;
+        await api.upload(path, m.file, (l) => {
+          const pct = Math.round(((base + l) / totalBytes) * 90) + 5;
+          const bar = $('.upl .bar i'), txt = $('.upl small');
+          if (bar) bar.style.width = pct + '%';
+          if (txt) txt.textContent = `Uploading ${fileNo} of ${newFiles.length}…`;
+        });
+        doneBytes += m.file.size; uploaded.push(path);
+        const [rowm] = await api.insert('post_media', { post_id: post.id, kind: m.kind, path, position: i, size: m.file.size });
+        m.id = rowm.id; m.path = path;
+      } else await api.update('post_media', `id=eq.${m.id}`, { position: i });
+    }
+    // removed media
+    if (E.removed.length) {
+      for (const m of E.removed) await api.remove('post_media', `id=eq.${m.id}`);
+      await api.removeFiles(E.removed.map((m) => m.path));
+    }
+    // thumbnail
+    const first = E.media[0];
+    if (first && (created || E.dirty) && (first.file || first.id !== E.firstId || !E.thumbs.length)) {
+      try {
+        const src = first.file ? first.preview : (await api.signUrls([first.path]))[first.path];
+        const blob = await makeThumb(src, first.kind === 'video');
+        if (blob) {
+          const tpath = `${E.cid}/${post.id}/thumb-${uid()}.jpg`;
+          await api.upload(tpath, new File([blob], 'thumb.jpg', { type: 'image/jpeg' }));
+          for (const t of E.thumbs) await api.remove('post_media', `id=eq.${t.id}`);
+          await api.removeFiles(E.thumbs.map((t) => t.path));
+          await api.insert('post_media', { post_id: post.id, kind: 'thumb', path: tpath, position: 0, size: blob.size });
+        }
+      } catch (e) { console.warn('thumbnail skipped', e); }
+    }
+    await Promise.all([loadAdminPosts(E.cid), loadAdminOverview()]);
+    toast(created ? 'Added to the calendar' : 'Changes saved');
+    S.adminDate = E.date; const d = parseYmd(E.date); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() };
+    const cid = E.cid; E = null; S.canBack = false;
+    location.hash = `#/admin/${cid}`;
+    render();
+  } catch (e) {
+    if (created && post) { try { await api.removeFiles(uploaded); await api.remove('posts', `id=eq.${post.id}`); } catch {} }
+    E.saving = false; E.prog = null; rerenderEditor();
+    const er = $('#ed-err'); if (er) { er.textContent = e.message || 'Something went wrong while saving.'; er.hidden = false; }
+  }
+}
+
+async function deletePost(pid, cid) {
+  const p = (S.adminPosts[cid] || []).find((x) => x.id === pid);
+  if (!(await confirmModal('Delete this content?', 'This removes the post and its files for the client. It can’t be undone.'))) return;
+  try {
+    await api.removeFiles((p?.post_media || []).map((m) => m.path));
+    await api.remove('posts', `id=eq.${pid}`);
+    await Promise.all([loadAdminPosts(cid), loadAdminOverview()]);
+    E = null; S.canBack = false; location.hash = `#/admin/${cid}`; render(); toast('Deleted');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ====================== events ====================== */
+const closeOverlay = (fallback) => { if (S.canBack) { S.canBack = false; history.back(); } else location.hash = fallback; };
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) { if (S.menu && !e.target.closest('.side-foot')) { S.menu = false; render(); } return; }
+  const act = el.dataset.act, r = route();
+  try {
+    switch (act) {
+      case 'drawer': S.drawer = !S.drawer; $('.shell')?.classList.toggle('drawer-open', S.drawer); break;
+      case 'menu': S.menu = !S.menu; render(); break;
+      case 'logout': await logout(); break;
+      case 'filter': S.filter = el.dataset.v; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
+      case 'tab': S.tab = el.dataset.v; render(); break;
+      case 'week-prev': S.weekStart = addDays(S.weekStart, -7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
+      case 'week-next': S.weekStart = addDays(S.weekStart, 7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
+      case 'week-today': S.weekStart = mondayOf(new Date()); S.month = { y: now0.getFullYear(), m: now0.getMonth() }; render(); break;
+      case 'cal-prev': case 'cal-next': { const d = new Date(S.month.y, S.month.m + (act === 'cal-next' ? 1 : -1), 1); S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
+      case 'cal-day': { const d = parseYmd(el.dataset.date); S.weekStart = mondayOf(d); S.tab = 'week'; S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); setTimeout(() => $(`#day-${el.dataset.date}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); break; }
+      case 'open': S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
+      case 'close': closeOverlay('#/'); break;
+      case 'copy': {
+        const p = S.posts.find((x) => x.id === r.pid);
+        if (await copyText(p[el.dataset.k])) { toast(`${el.dataset.label} copied`); el.innerHTML = icon('check', 15) + 'Copied'; el.classList.add('ok'); setTimeout(() => { el.innerHTML = icon('copy', 15) + 'Copy'; el.classList.remove('ok'); }, 1600); }
+        else toast('Could not copy. Please select the text and copy it manually.', 'err');
+        break;
+      }
+      case 'download': { el.disabled = true; try { await downloadPost(S.posts.find((x) => x.id === r.pid)); } finally { el.disabled = false; } break; }
+      case 'dl-one': {
+        const p = S.posts.find((x) => x.id === r.pid), m = mediaOf(p)[+el.dataset.i];
+        const u = (await api.signUrls([m.path]))[m.path];
+        const a = document.createElement('a'); a.href = u + '&download=' + encodeURIComponent(`${slug(S.client.business_name)}-${p.scheduled_date}-slide-${+el.dataset.i + 1}.${m.path.split('.').pop()}`);
+        document.body.appendChild(a); a.click(); a.remove(); break;
+      }
+      case 'share': { el.disabled = true; try { await sharePost(S.posts.find((x) => x.id === r.pid)); } catch (ex) { if (ex.name !== 'AbortError') toast(ex.message, 'err'); } finally { el.disabled = false; } break; }
+      case 'mark': await setPosted(S.posts.find((x) => x.id === r.pid), true); break;
+      case 'unpost': await setPosted(S.posts.find((x) => x.id === r.pid), false); break;
+
+      // admin
+      case 'new-client': newClientModal(); break;
+      case 'acal-prev': case 'acal-next': { const d = new Date(S.adminMonth.y, S.adminMonth.m + (act === 'acal-next' ? 1 : -1), 1); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
+      case 'acal-day': S.adminDate = el.dataset.date; { const d = parseYmd(S.adminDate); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; } render(); break;
+      case 'reset-pw': {
+        const cid = r.cid;
+        modal({ title: 'Reset password', submit: 'Set password', body: `<label class="field"><span>New password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share the new password with the client.</small></label>`,
+          onSubmit: async (v, close) => { await api.adminApi('reset_password', { client_id: cid, password: v.password }); close(); await copyText(v.password); toast('Password updated and copied'); } });
+        break;
+      }
+      case 'rename': {
+        const c = S.clients.find((x) => x.id === r.cid);
+        modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label>`,
+          onSubmit: async (v, close) => { await api.adminApi('update_client', { client_id: c.id, ...v }); await loadAdminOverview(); close(); toast('Saved'); render(); } });
+        break;
+      }
+      case 'del-client': {
+        const c = S.clients.find((x) => x.id === r.cid);
+        if (await confirmModal(`Delete ${c.business_name}?`, 'This permanently removes the client’s login, calendar and every uploaded file.', 'Delete client')) {
+          try { await api.adminApi('delete_client', { client_id: c.id }); delete S.adminPosts[c.id]; await loadAdminOverview(); location.hash = '#/admin'; toast('Client deleted'); } catch (ex) { toast(ex.message, 'err'); }
+        }
+        break;
+      }
+      case 'close-edit': closeOverlay(`#/admin/${r.cid}`); break;
+      case 'ed-type': E.type = el.dataset.v; E.media = []; E.dirty = true; rerenderEditor(); break;
+      case 'm-up': case 'm-down': { const i = +el.dataset.i, j = act === 'm-up' ? i - 1 : i + 1; [E.media[i], E.media[j]] = [E.media[j], E.media[i]]; E.dirty = true; rerenderEditor(); break; }
+      case 'm-del': { const [m] = E.media.splice(+el.dataset.i, 1); if (m.existing) E.removed.push(m); E.dirty = true; rerenderEditor(); break; }
+      case 'ed-del': await deletePost(E.id, E.cid); break;
+    }
+  } catch (ex) { toast(ex.message || 'Something went wrong', 'err'); }
+});
+
+document.addEventListener('input', (e) => { const f = e.target.dataset?.f; if (f && E) E[f] = e.target.value; });
+document.addEventListener('change', (e) => { if (e.target.id === 'files' && E) { addFiles(e.target.files); e.target.value = ''; } });
+document.addEventListener('submit', (e) => { if (e.target.id === 'editor') { e.preventDefault(); if (!E.saving) saveEditor(); } });
+['dragover', 'dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {
+  const d = e.target.closest?.('#drop'); if (!d) return;
+  e.preventDefault();
+  d.classList.toggle('over', ev === 'dragover');
+  if (ev === 'drop' && E) addFiles(e.dataTransfer.files);
+}));
+document.addEventListener('scroll', (e) => {
+  if (e.target.id !== 'slider') return;
+  const s = e.target, i = Math.round(s.scrollLeft / s.clientWidth);
+  const c = $('#car-count'); if (c) c.textContent = `${i + 1} / ${s.children.length}`;
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const m = $('.modal-wrap'); if (m) return m.remove();
+  const r = route();
+  if (r.name === 'detail') closeOverlay('#/');
+  if (r.name === 'admin-edit' && !E?.saving) closeOverlay(`#/admin/${r.cid}`);
+});
+
+boot();
