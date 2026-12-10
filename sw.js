@@ -1,6 +1,6 @@
 // Be Chosen Studio service worker: app-shell cache so the app opens fast and installs as a PWA.
 // Never caches API/storage traffic (Supabase) – content is always fetched live.
-const V = 'bcs-v3';
+const V = 'bcs-v4';
 const SHELL = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/api.js', '/js/icons.js', '/js/brand.js', '/assets/logo.png', '/assets/icon-192.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', e => {

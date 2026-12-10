@@ -771,7 +771,11 @@ document.addEventListener('submit', async (e) => {
       const nm = f.name.value.trim();
       const nameChanged = nm !== (myAdmin()?.name || '');
       if (!Object.keys(body).length && !nameChanged) throw new Error('Nothing to change.');
-      if (Object.keys(body).length) { await api.adminApi('update_self', body); await api.refreshSession(); S.user = api.getSession().user; }
+      if (Object.keys(body).length) { await api.adminApi('update_self', body);
+        // changing a password signs the old session out, so log straight back in with the new details
+        if (body.password) await api.signIn(body.email || S.user.email, body.password);
+        else { try { await api.refreshSession(); } catch { await api.signOut(); location.reload(); return; } }
+        S.user = api.getSession().user; }
       if (nameChanged) await api.update('admins', `user_id=eq.${S.user.id}`, { name: nm || null });
       await loadAdminOverview(); render();
     } else await api.changeOwnPassword(f.password.value);
