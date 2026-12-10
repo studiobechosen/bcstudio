@@ -1,7 +1,6 @@
 import * as api from './api.js';
 import { icon } from './icons.js';
 import { brand, SOC, socialUrl } from './brand.js';
-import { sceneHtml } from './scene.js';
 import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText } from './util.js';
 
 /* ====================== constants ====================== */
@@ -41,7 +40,7 @@ const S = {
   canBack: false,
   collapsed: (() => { try { return localStorage.getItem('bcs.side') === '1'; } catch { return false; } })(),
   selDate: ymd(now0),
-  size: (() => { try { return localStorage.getItem('bcs.size') || 'std'; } catch { return 'std'; } })(),
+  size: (() => { try { const v = localStorage.getItem('bcs.size'); return ['small', 'medium', 'large'].includes(v) ? v : 'medium'; } catch { return 'medium'; } })(),
 };
 document.documentElement.dataset.size = S.size;
 let E = null; // admin editor state
@@ -226,6 +225,7 @@ async function loadIdentity() {
   if (c.length) {
     S.role = 'client';
     S.client = c[0];
+    const pf = getPrefs(); if (pf?.size) applySize(pf.size);
     await loadClientPosts();
   } else S.role = 'none';
 }
@@ -258,29 +258,29 @@ async function boot() {
 function renderLogin(msg = '') {
   $('#overlay').innerHTML = '';
   document.body.classList.remove('lock');
-  $('#app').innerHTML = `<div class="login">${sceneHtml()}
-    <form class="login-card" id="login-form">
-      <img class="login-logo" src="assets/logo.png" alt="Be Chosen Studio" />
-      <h1>Welcome back</h1>
-      <p class="muted">Sign in to see your content calendar and download your posts.</p>
-      <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" inputmode="email" required placeholder="you@business.co.uk" /></label>
-      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required placeholder="Your password" /></label>
+  $('#app').innerHTML = `<div class="login">
+    <header class="login-top"><img class="login-logo" src="assets/logo.png" alt="Be Chosen Studio" /></header>
+    <form class="login-main" id="login-form">
+      <div class="login-head"><h1>Welcome back</h1><p class="muted">Log in to see today’s content</p></div>
+      <label class="field"><span>Username (your email)</span><input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" required placeholder="Enter your username…" /></label>
+      <label class="field"><span>Password</span><span class="pw"><input name="password" type="password" autocomplete="current-password" required placeholder="Enter your password…" /><button type="button" class="eye" data-eye aria-label="Show password">${icon('eye', 20)}</button></span></label>
       <p class="form-err" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
-      <button class="btn primary block lg" type="submit">Sign in</button>
+      <button class="btn dark block lg" type="submit">Log in</button>
       <p class="tiny muted center">Need access? Ask your Be Chosen Studio contact.</p>
     </form></div>`;
+  $('[data-eye]').onclick = (e) => { const i = $('input[name=password]'), b = e.currentTarget; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eye-off' : 'eye', 20); };
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const f = e.target, btn = $('button', f), err = $('.form-err', f);
-    btn.disabled = true; btn.textContent = 'Signing in…'; err.hidden = true;
+    const f = e.target, btn = $('button[type=submit]', f), err = $('.form-err', f);
+    btn.disabled = true; btn.textContent = 'Logging in…'; err.hidden = true;
     try {
       await api.signIn(f.email.value.trim(), f.password.value);
       await loadIdentity();
       location.hash = S.role === 'admin' ? '#/admin' : '#/';
       render();
     } catch (ex) {
-      err.textContent = /invalid/i.test(ex.message) ? 'That email or password is not right. Please try again.' : ex.message;
-      err.hidden = false; btn.disabled = false; btn.textContent = 'Sign in';
+      err.textContent = /invalid/i.test(ex.message) ? 'That username or password is not right. Please try again.' : ex.message;
+      err.hidden = false; btn.disabled = false; btn.textContent = 'Log in';
     }
   });
 }
@@ -308,7 +308,7 @@ function shell(r) {
         ['#/account', 'settings', 'Account', r.name === 'account', ''],
       ].map(([href, ic, label, on]) => `<a class="nav-item ${on ? 'on' : ''}" href="${href}" title="${label}">${icon(ic, 18)}<span>${label}</span></a>`)
     : [
-        ['week', 'all', 'layout-dashboard', 'Overview', S.tab === 'week' && S.filter === 'all' && r.name !== 'account'],
+        ['week', 'all', 'sun', 'Today', S.tab === 'week' && S.filter === 'all' && r.name !== 'account'],
         ['month', 'all', 'calendar-days', 'Calendar', S.tab === 'month' && S.filter === 'all' && r.name !== 'account'],
         ['week', 'reel', 'video', 'Reels', S.filter === 'reel' && r.name !== 'account'],
         ['week', 'post', 'image', 'Posts', S.filter === 'post' && r.name !== 'account'],
@@ -408,6 +408,7 @@ async function render() {
   }
   document.body.classList.toggle('lock', !!ov.firstElementChild);
   hydrate();
+  if (S.role === 'client' && !getPrefs() && !$('.onb-wrap')) openOnboarding();
   if (S.celebrate && r.name === 'detail') { const b = $('.d-actions .btn.done', ov); if (b) celebrate(b); S.celebrate = null; }
 }
 
@@ -537,7 +538,7 @@ function viewHome() {
     body = monthGrid({ y, m, posts: list, selDate: sel, act: 'cal', chip: (p) => evChip(p, `data-act="open" data-id="${p.id}"`) }) + legend()
       + `<div class="agenda"><div class="eyebrow">${longDate(sel)}</div>${items.length ? `<div class="cards">${items.map(postCard).join('')}</div>` : '<p class="muted">Nothing scheduled for this day.</p>'}</div>`;
   }
-  return `<div class="home">${statsRow(S.posts, S.month.y, S.month.m)}<section class="card calcard">${head}${chips}${body}</section></div>`;
+  return `<div class="home">${S.tab === 'week' && S.filter === 'all' ? heroSection() : ''}${statsRow(S.posts, S.month.y, S.month.m)}<section class="card calcard">${head}${chips}${body}</section></div>`;
 }
 
 /* ====================== client: detail ====================== */
@@ -559,7 +560,8 @@ function actionsHtml(p, media) {
   const canShare = !!navigator.canShare;
   const dlLabel = p.type === 'carousel' && media.length > 1 ? 'Download all' : 'Download';
   return `<div class="d-actions"><div class="actions">
-    <button class="btn primary lg" data-act="download" ${media.length ? '' : 'disabled'}>${icon('download', 19)}${dlLabel}</button>
+    ${p.status !== 'posted' ? `<button class="btn primary lg" data-act="share-now" data-id="${p.id}">${icon('send', 19)}Post it now</button>` : ''}
+    <button class="btn lg ${p.status === 'posted' ? 'primary' : ''}" data-act="download" ${media.length ? '' : 'disabled'}>${icon('download', 19)}${dlLabel}</button>
     ${p.status === 'posted'
       ? `<button class="btn lg done ${S.celebrate === p.id ? 'popin' : ''}" data-act="unpost" title="Tap to undo">${icon('circle-check', 19)}Posted</button>`
       : `<button class="btn lg ${S.justDownloaded === p.id ? 'accent' : ''}" data-act="mark">${icon('check', 19)}Mark as posted</button>`}
@@ -655,7 +657,7 @@ async function uploadPhoto(file, folder) {
 }
 
 const socialInputs = (c) => SOC.map(([k, label, , col]) => `<label class="field soc"><span class="lbl">${brand(k, 22)}${label}</span><input name="${col}" value="${esc(c?.[col] || '')}" placeholder="${k === 'instagram' ? 'instagram.com/yourbusiness or @yourbusiness' : k === 'tiktok' ? 'tiktok.com/@yourbusiness or @yourbusiness' : 'facebook.com/yourbusiness'}" autocapitalize="none" autocomplete="off" /></label>`).join('');
-const sizeToggle = () => `<section class="card pad"><h3>Text size</h3><p class="muted">Make everything easier to read.</p><div class="seg wide"><button type="button" class="${S.size !== 'large' ? 'on' : ''}" data-act="size" data-v="std">Standard</button><button type="button" class="${S.size === 'large' ? 'on' : ''}" data-act="size" data-v="large"><span style="font-size:1.15em">Large</span></button></div></section>`;
+const sizeToggle = () => `<section class="card pad"><h3>Text size</h3><p class="muted">Pick what feels most comfortable to read.</p><div class="seg wide sizeseg"><button type="button" class="${S.size === 'small' ? 'on' : ''}" data-act="size" data-v="small"><span style="font-size:.85em">Small</span></button><button type="button" class="${S.size === 'medium' ? 'on' : ''}" data-act="size" data-v="medium">Medium</button><button type="button" class="${S.size === 'large' ? 'on' : ''}" data-act="size" data-v="large"><span style="font-size:1.15em">Large</span></button></div>${S.role === 'client' ? `<button type="button" class="linkbtn" data-act="age">Set it by my age instead</button>` : ''}</section>`;
 
 function viewAccount() {
   const admin = S.role === 'admin';
@@ -1013,6 +1015,115 @@ async function deletePost(pid, cid) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+/* ====================== today hero + share flow ====================== */
+const greetWord = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
+const dayWord = (k) => { const t = todayStr(); if (k === t) return 'Today'; if (k === ymd(addDays(new Date(), 1))) return 'Tomorrow'; return longDate(k); };
+
+function thumbBox(p, cls = 'tthumb') {
+  const tp = thumbOf(p);
+  return `<span class="${cls} t-${p.type}">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 26)}<span class="thumb-badge">${ttile(p.type, 12)}</span></span>`;
+}
+function taskRow(p, action) {
+  return `<div class="task"><button class="task-main" data-act="open" data-id="${p.id}">${thumbBox(p)}<span class="tinfo"><b>${esc(short(p.title || TYPES[p.type].label, 28))}</b><small>${dayWord(p.scheduled_date)} · ${TYPES[p.type].label}</small></span></button>
+    ${action === 'post' ? `<button class="btn primary" data-act="share-now" data-id="${p.id}">Post it</button>` : `<button class="icon-btn" data-act="open" data-id="${p.id}" aria-label="View">${icon('chevron-right', 20)}</button>`}</div>`;
+}
+function heroCard(p) {
+  const tp = thumbOf(p), done = p.status === 'posted';
+  return `<article class="hero t-${p.type}">
+    <button class="hero-media" data-act="open" data-id="${p.id}" aria-label="See details">${tp ? `<img ${sg(tp)} alt="" />` : icon(TYPES[p.type].icon, 40)}<span class="hero-tile">${ttile(p.type, 15)}</span></button>
+    <div class="hero-body"><div class="eyebrow">${dayWord(p.scheduled_date)} · ${TYPES[p.type].label}</div><h2>${esc(short(p.title || TYPES[p.type].label, 40))}</h2>
+      ${snippet(p) ? `<p class="muted hero-snip">${esc(snippet(p))}</p>` : ''}
+      <div class="hero-actions">${done
+        ? `<span class="pill posted big">${icon('circle-check', 16)}Posted. Well done!</span><button class="btn" data-act="open" data-id="${p.id}">View</button>`
+        : `<button class="btn primary lg" data-act="share-now" data-id="${p.id}">${icon('send', 19)}Post it now</button><button class="btn lg ghost" data-act="open" data-id="${p.id}">See details</button>`}</div></div></article>`;
+}
+function heroSection() {
+  const t = todayStr();
+  const today = S.posts.filter((p) => p.scheduled_date === t);
+  const pending = today.filter((p) => p.status !== 'posted');
+  const overdue = S.posts.filter((p) => p.status !== 'posted' && p.scheduled_date < t).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date));
+  const upcoming = S.posts.filter((p) => p.status !== 'posted' && p.scheduled_date > t).sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date)).slice(0, 3);
+  let main;
+  if (pending.length) main = `<div class="hero-list">${today.map(heroCard).join('')}</div>`;
+  else if (today.length) main = `<div class="hero-list">${today.map(heroCard).join('')}</div><div class="allset">${icon('party-popper', 22)}<div><b>All done for today!</b><p class="muted">Lovely work. See what’s coming up next.</p></div></div>`;
+  else main = `<div class="allset">${icon('sun', 22)}<div><b>Nothing to post today</b><p class="muted">${upcoming[0] ? `Your next one is ${dayWord(upcoming[0].scheduled_date).toLowerCase()}.` : 'New content will appear here as soon as it’s ready.'}</p></div></div>`;
+  return `<section class="today"><div class="greet"><h1>${greetWord()}</h1><p class="muted">${esc(S.client?.business_name || '')} · ${longDate(t)}</p></div>
+    <h3 class="sec-h">${pending.length || today.length ? 'Today’s task' : 'Today'}</h3>${main}
+    ${overdue.length ? `<h3 class="sec-h warn">${icon('alert-circle', 17)}Waiting to be posted</h3><div class="tasks">${overdue.map((p) => taskRow(p, 'post')).join('')}</div>` : ''}
+    ${upcoming.length ? `<h3 class="sec-h">Coming up</h3><div class="tasks">${upcoming.map((p) => taskRow(p, 'view')).join('')}</div>` : ''}</section>`;
+}
+
+/* share sheet: choose an app → caption copied, file saved, app opens */
+const X = { pid: null, plat: null };
+const closeX = () => { $('.xwrap')?.remove(); X.pid = X.plat = null; };
+const SUBS = { reel: { instagram: 'Instagram Reels', tiktok: 'TikTok video', facebook: 'Facebook Reels' }, post: { instagram: 'Instagram post', tiktok: 'TikTok photo', facebook: 'Facebook post' }, carousel: { instagram: 'Instagram carousel', tiktok: 'TikTok photo post', facebook: 'Facebook photo post' } };
+const HINTS = {
+  reel: { instagram: 'Tap + → Reel → pick the video you just saved → press and hold in the caption box and tap Paste.', tiktok: 'Tap + → Upload → pick the video you just saved → press and hold in the description and tap Paste.', facebook: 'Tap Create → Reel → pick the video you just saved → press and hold in the caption and tap Paste.' },
+  post: { instagram: 'Tap + → Post → pick the image you just saved → press and hold in the caption box and tap Paste.', tiktok: 'Tap + → Upload → pick the image → press and hold in the description and tap Paste.', facebook: 'Tap “What’s on your mind?” → Photo → pick the image → press and hold and tap Paste.' },
+  carousel: { instagram: 'Tap + → Post → select all the images in order → press and hold in the caption box and tap Paste.', tiktok: 'Tap + → Upload → select the images in order → press and hold in the description and tap Paste.', facebook: 'Tap “What’s on your mind?” → Photo → select all the images → press and hold and tap Paste.' },
+};
+const captionFor = (p, key) => { const pl = SOC.find((s) => s[0] === key); return [p[pl[2]], p.hashtags].filter((x) => (x || '').trim()).join('\n\n'); };
+
+function xHtml() {
+  const p = S.posts.find((x) => x.id === X.pid); if (!p) return '';
+  const noun = TYPES[p.type].label.toLowerCase(), close = `<button class="icon-btn" data-act="close-x" aria-label="Close">${icon('x', 20)}</button>`;
+  if (!X.plat) {
+    return `<div class="dgrab"></div><div class="dhead"><div><h3>Where do you want to post this ${noun}?</h3><p class="muted">${esc(short(p.title || TYPES[p.type].label, 34))}</p></div>${close}</div>
+      <div class="plats">${SOC.map(([k, label]) => `<button class="plat-btn" data-act="plat-pick" data-k="${k}">${brand(k, 46)}<span><b>${label}</b><small>${SUBS[p.type][k]}</small></span>${icon('chevron-right', 20)}</button>`).join('')}</div>`;
+  }
+  const pl = SOC.find((s) => s[0] === X.plat);
+  return `<div class="dgrab"></div><div class="dhead"><div class="xtitle">${brand(pl[0], 34)}<h3>Post to ${pl[1]}</h3></div>${close}</div>
+    <ol class="xsteps">
+      <li><i class="xn ok">${icon('check', 14)}</i><div><b>Caption copied</b><small>Ready to paste${p.hashtags ? ' (with hashtags)' : ''}</small></div><button class="btn sm" data-act="copy-again">Copy again</button></li>
+      <li><i class="xn ok">${icon('check', 14)}</i><div><b>${p.type === 'carousel' ? 'Images saving' : p.type === 'reel' ? 'Video saving' : 'Image saving'}</b><small>Check your downloads or gallery</small></div><button class="btn sm" data-act="dl-again">Save again</button></li>
+      <li><i class="xn">3</i><div><b>Open ${pl[1]} and post</b><small>${HINTS[p.type][pl[0]]}</small></div></li>
+    </ol>
+    <a class="btn primary lg block" href="${esc(socialUrl(pl[0], S.client?.[pl[3]]))}" target="_blank" rel="noopener noreferrer">${icon('external-link', 19)}Open ${pl[1]}</a>
+    ${p.caption_pinned ? `<button class="btn block" data-act="copy-pinned">${icon('pin', 16)}Copy pinned comment</button>` : ''}
+    <button class="btn lg block done-btn" data-act="mark-sheet">${icon('check', 19)}I’ve posted it</button>
+    <button class="linkbtn center" data-act="plat-back">Choose a different app</button>`;
+}
+function openShare(pid) {
+  closeX(); X.pid = pid; X.plat = null;
+  const el = document.createElement('div');
+  el.className = 'xwrap';
+  el.innerHTML = `<div class="dscrim" data-act="close-x"></div><div class="xsheet" role="dialog" aria-modal="true">${xHtml()}</div>`;
+  document.body.appendChild(el);
+}
+const renderX = () => { const s = $('.xsheet'); if (s) s.innerHTML = xHtml(); };
+
+/* ====================== comfort (age) setup ====================== */
+const sizeForAge = (a) => (a < 30 ? 'small' : a < 40 ? 'medium' : 'large');
+const prefsKey = () => `bcs.prefs.${S.user?.id}`;
+const getPrefs = () => { try { return JSON.parse(localStorage.getItem(prefsKey()) || 'null'); } catch { return null; } };
+const setPrefs = (p) => { try { localStorage.setItem(prefsKey(), JSON.stringify(p)); } catch {} };
+const applySize = (v) => { S.size = v; document.documentElement.dataset.size = v; try { localStorage.setItem('bcs.size', v); } catch {} };
+const LVL = { small: 'Compact text: more on screen', medium: 'Comfortable text', large: 'Large, bold text that’s easy to read' };
+
+function openOnboarding(again = false) {
+  $('.onb-wrap')?.remove();
+  const prev = getPrefs(); const start = prev?.age || 42;
+  const el = document.createElement('div');
+  el.className = 'onb-wrap';
+  el.innerHTML = `<div class="onb" role="dialog" aria-modal="true" aria-label="Comfort settings">
+    <img class="onb-logo" src="assets/logo.png" alt="Be Chosen Studio" />
+    <h2>Let’s make this comfortable for you</h2>
+    <p class="muted">Drag the slider to your age and we’ll set the text size to suit you. You can change it any time in Account.</p>
+    <div class="agebig"><b id="agev">${start}</b><span>years old</span></div>
+    <input class="range" id="agerange" type="range" min="18" max="75" step="1" value="${start}" aria-label="Your age" />
+    <div class="agescale"><span>18</span><span>45</span><span>75+</span></div>
+    <div class="lvl" id="agelvl"></div>
+    <button class="btn primary lg block" id="onb-go">${again ? 'Save' : 'Continue'}</button>
+    ${again ? '<button class="linkbtn center" id="onb-x">Cancel</button>' : ''}</div>`;
+  document.body.appendChild(el);
+  const r = $('#agerange', el), v = $('#agev', el), l = $('#agelvl', el);
+  const before = S.size;
+  const upd = () => { const a = +r.value; v.textContent = a >= 75 ? '75+' : a; r.style.setProperty('--p', ((a - 18) / 57) * 100 + '%'); const s = sizeForAge(a); applySize(s); l.textContent = LVL[s]; };
+  r.addEventListener('input', upd); upd();
+  $('#onb-go', el).onclick = () => { const a = +r.value; setPrefs({ age: a, size: sizeForAge(a) }); el.remove(); toast('All set. You can change this in Account'); render(); };
+  const x = $('#onb-x', el); if (x) x.onclick = () => { applySize(before); el.remove(); };
+}
+
 function openDaySheet(date, items) {
   $('.dsheet-wrap')?.remove();
   const el = document.createElement('div');
@@ -1038,7 +1149,24 @@ document.addEventListener('click', async (e) => {
       case 'logout': await logout(); break;
       case 'filter': S.filter = el.dataset.v; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
       case 'view': S.tab = el.dataset.tab; S.filter = el.dataset.f; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
-      case 'size': S.size = el.dataset.v; try { localStorage.setItem('bcs.size', S.size); } catch {} document.documentElement.dataset.size = S.size; render(); break;
+      case 'size': applySize(el.dataset.v); if (S.role === 'client') setPrefs({ ...(getPrefs() || {}), size: S.size }); render(); break;
+      case 'age': openOnboarding(true); break;
+      case 'share-now': openShare(el.dataset.id); break;
+      case 'close-x': closeX(); break;
+      case 'plat-pick': {
+        X.plat = el.dataset.k; const p = S.posts.find((x) => x.id === X.pid);
+        const cp = copyText(captionFor(p, X.plat)); renderX();
+        await cp; downloadPost(p).catch((ex) => toast(ex.message, 'err'));
+        break;
+      }
+      case 'plat-back': X.plat = null; renderX(); break;
+      case 'copy-again': { await copyText(captionFor(S.posts.find((x) => x.id === X.pid), X.plat)); toast('Caption copied'); break; }
+      case 'copy-pinned': { await copyText(S.posts.find((x) => x.id === X.pid).caption_pinned); toast('Pinned comment copied'); break; }
+      case 'dl-again': { await downloadPost(S.posts.find((x) => x.id === X.pid)); break; }
+      case 'mark-sheet': {
+        const p = S.posts.find((x) => x.id === X.pid); el.disabled = true;
+        await setPosted(p, true); S.celebrate = null; celebrate(el); setTimeout(closeX, 1400); break;
+      }
       case 'collapse': S.collapsed = !S.collapsed; try { localStorage.setItem('bcs.side', S.collapsed ? '1' : '0'); } catch {} $('.shell')?.classList.toggle('collapsed', S.collapsed); break;
       case 'goto': location.hash = el.dataset.href; break;
       case 'cal-today': { const d = new Date(); S.weekStart = mondayOf(d); S.month = { y: d.getFullYear(), m: d.getMonth() }; S.selDate = ymd(d); render(); break; }
@@ -1054,7 +1182,7 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'close-day': $('.dsheet-wrap')?.remove(); break;
-      case 'open': $('.dsheet-wrap')?.remove(); S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
+      case 'open': $('.dsheet-wrap')?.remove(); closeX(); S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
       case 'close': closeOverlay('#/'); break;
       case 'copy': {
         const p = S.posts.find((x) => x.id === r.pid);
@@ -1146,6 +1274,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const m = $('.modal-wrap'); if (m) return m.remove();
   const ds = $('.dsheet-wrap'); if (ds) return ds.remove();
+  if ($('.xwrap')) return closeX();
   const r = route();
   if (r.name === 'detail') closeOverlay('#/');
   if (r.name === 'admin-edit' && !E?.saving) closeOverlay(`#/admin/${r.cid}`);
