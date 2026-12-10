@@ -53,3 +53,12 @@ export async function copyText(text) {
     return ok;
   }
 }
+
+// All dates in the app are UK (Europe/London) time, wherever the phone is.
+export const lnow = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/London' }));
+export const fmtTime = (t) => {
+  if (!t) return '';
+  const [h, m] = String(t).split(':').map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+};
+export const hhmm = (t) => String(t || '10:00').slice(0, 5);

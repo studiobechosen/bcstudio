@@ -1,0 +1,4 @@
+-- Applied via Supabase MCP as "notifications_post_time":
+-- posts.post_time, clients.notify, notif_log, app_secrets, notify_queue() (UK time), set_my_notify(),
+-- pg_cron job 'bcs-notify-every-5-min' -> POST /functions/v1/notify {"action":"run"} with x-notify-secret.
+-- Secrets needed on the Edge Function: RESEND_API_KEY (and optional EMAIL_FROM, APP_URL).

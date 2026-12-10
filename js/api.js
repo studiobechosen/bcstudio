@@ -157,3 +157,24 @@ export async function changeOwnPassword(password) {
   const h = await headers({ 'Content-Type': 'application/json' });
   return parse(await fetch(`${BASE}/auth/v1/user`, { method: 'PUT', headers: h, body: JSON.stringify({ password }) }));
 }
+
+/* ---------- Password reset (email link) ---------- */
+export async function forgotPassword(email) {
+  const r = await fetch(`${BASE}/functions/v1/notify`, {
+    method: 'POST',
+    headers: { apikey: KEY, Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'forgot', email, origin: location.origin }),
+  });
+  if (!r.ok) throw new Error('Could not send the email. Please try again.');
+}
+export async function recoverWithToken(tokenHash) {
+  const r = await fetch(`${BASE}/auth/v1/verify`, {
+    method: 'POST',
+    headers: { apikey: KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'recovery', token_hash: tokenHash }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('This reset link has expired or was already used. Please request a new one.');
+  storeTokens(d);
+  return session;
+}

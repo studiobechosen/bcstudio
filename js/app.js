@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { icon } from './icons.js';
 import { brand, SOC, socialUrl } from './brand.js';
-import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText } from './util.js';
+import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText, lnow, fmtTime, hhmm } from './util.js';
 
 /* ====================== constants ====================== */
 const TYPES = {
@@ -19,7 +19,7 @@ const CAPS = [
 const MAX_BYTES = 200 * 1024 * 1024;
 
 /* ====================== state ====================== */
-const now0 = new Date();
+const now0 = lnow();
 const S = {
   role: null, // 'admin' | 'client' | 'none'
   user: null,
@@ -49,7 +49,7 @@ let lastViewKey = '';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const todayStr = () => ymd(new Date());
+const todayStr = () => ymd(lnow());
 
 /* ====================== helpers ====================== */
 function toast(msg, kind = '') {
@@ -71,6 +71,7 @@ function route() {
     if (parts[1]) return { name: 'admin-client', cid: parts[1], q };
     return { name: 'admin', q };
   }
+  if (parts[0] === 'reset') return { name: 'reset', q };
   if (parts[0] === 'account') return { name: 'account', q };
   if (parts[0] === 'team') return { name: 'team', q };
   if (parts[0] === 'p' && parts[1]) return { name: 'detail', pid: parts[1], q };
@@ -91,7 +92,11 @@ function status(p) {
   const t = todayStr();
   if (p.status === 'posted') return { key: 'posted', label: 'Posted', icon: 'circle-check' };
   if (p.scheduled_date < t) return { key: 'overdue', label: 'Overdue', icon: 'alert-circle' };
-  if (p.scheduled_date === t) return { key: 'today', label: 'Due today', icon: 'clock' };
+  if (p.scheduled_date === t) {
+    const n = lnow(), mins = n.getHours() * 60 + n.getMinutes(), [h, m] = hhmm(p.post_time).split(':').map(Number);
+    if (mins >= h * 60 + m) return { key: 'overdue', label: 'Overdue', icon: 'alert-circle' };
+    return { key: 'today', label: 'Due today', icon: 'clock' };
+  }
   return { key: 'upcoming', label: 'Upcoming', icon: 'calendar' };
 }
 const statusPill = (p) => {
@@ -107,7 +112,7 @@ function monthStats(posts, y, m) {
 
 function weekStreak(posts) {
   const today = todayStr();
-  const thisWeek = ymd(mondayOf(new Date()));
+  const thisWeek = ymd(mondayOf(lnow()));
   const byWeek = {};
   posts.forEach((p) => { (byWeek[ymd(mondayOf(parseYmd(p.scheduled_date)))] ||= []).push(p); });
   let n = 0;
@@ -250,7 +255,7 @@ async function boot() {
   if (api.getSession()) {
     try { await loadIdentity(); } catch (e) { await api.signOut(); S.role = null; }
   }
-  addEventListener('hashchange', () => { S.drawer = false; S.menu = false; render(); });
+  addEventListener('hashchange', () => { $('.askbar')?.remove(); S.drawer = false; S.menu = false; render(); });
   wideMQ.addEventListener('change', () => { if (api.getSession() && S.role === 'client' && route().name !== 'account') render(); });
   render();
 }
@@ -266,9 +271,11 @@ function renderLogin(msg = '') {
       <label class="field fx" style="--i:3"><span>Password</span><span class="pw"><input name="password" type="password" autocomplete="current-password" required placeholder="Enter your password…" /><button type="button" class="eye" data-eye aria-label="Show password">${icon('eye', 18)}</button></span></label>
       <p class="form-err" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
       <button class="btn dark block fx" style="--i:4" type="submit">Log in</button>
+      <button type="button" class="linkbtn center fx" style="--i:5" id="forgot">Forgot your password?</button>
       <p class="tiny muted center fx" style="--i:5">Need access? Ask your Be Chosen Studio contact.</p>
     </form></div>`;
   $('[data-eye]').onclick = (e) => { const i = $('input[name=password]'), b = e.currentTarget; const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = icon(show ? 'eye-off' : 'eye', 18); };
+  $('#forgot').onclick = () => renderForgot($('input[name=email]').value.trim());
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target, btn = $('button[type=submit]', f), err = $('.form-err', f);
@@ -282,6 +289,51 @@ function renderLogin(msg = '') {
       err.textContent = /invalid/i.test(ex.message) ? 'That username or password is not right. Please try again.' : ex.message;
       err.hidden = false; btn.disabled = false; btn.textContent = 'Log in';
     }
+  });
+}
+
+function authPage(inner) {
+  $('#overlay').innerHTML = ''; document.body.classList.remove('lock');
+  $('#app').innerHTML = `<div class="login"><header class="login-top fx" style="--i:0"><img class="login-logo" src="assets/logo.png" alt="Be Chosen Studio" /></header>${inner}</div>`;
+}
+function renderForgot(prefill = '') {
+  authPage(`<form class="login-main" id="forgot-form">
+    <div class="login-head fx" style="--i:1"><h1>Reset your password</h1><p class="muted">We’ll email you a link to choose a new one.</p></div>
+    <label class="field fx" style="--i:2"><span>Your email</span><input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" required value="${esc(prefill)}" placeholder="Enter your email…" /></label>
+    <p class="form-err" hidden></p><p class="form-ok" hidden></p>
+    <button class="btn dark block fx" style="--i:3" type="submit">Send reset link</button>
+    <button type="button" class="linkbtn center fx" style="--i:4" id="back">Back to log in</button></form>`);
+  $('#back').onclick = () => renderLogin();
+  $('#forgot-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, btn = $('button[type=submit]', f), err = $('.form-err', f), ok = $('.form-ok', f);
+    btn.disabled = true; btn.textContent = 'Sending…'; err.hidden = true;
+    try {
+      await api.forgotPassword(f.email.value.trim());
+      ok.textContent = 'If that email has an account, a reset link is on its way. Please check your inbox (and spam).'; ok.hidden = false; btn.textContent = 'Sent';
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = 'Send reset link'; }
+  });
+}
+function renderReset(th) {
+  authPage(`<form class="login-main" id="reset-form">
+    <div class="login-head fx" style="--i:1"><h1>Choose a new password</h1><p class="muted">At least 8 characters.</p></div>
+    <label class="field fx" style="--i:2"><span>New password</span><input name="p1" type="password" autocomplete="new-password" minlength="8" required placeholder="New password…" /></label>
+    <label class="field fx" style="--i:3"><span>Repeat password</span><input name="p2" type="password" autocomplete="new-password" minlength="8" required placeholder="Repeat password…" /></label>
+    <p class="form-err" hidden></p>
+    <button class="btn dark block fx" style="--i:4" type="submit">Save password</button></form>`);
+  $('#reset-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target, btn = $('button[type=submit]', f), err = $('.form-err', f);
+    err.hidden = true;
+    if (f.p1.value !== f.p2.value) { err.textContent = 'The two passwords don’t match.'; err.hidden = false; return; }
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      await api.recoverWithToken(th || '');
+      await api.changeOwnPassword(f.p1.value);
+      await loadIdentity();
+      toast('Password updated. You’re logged in.');
+      location.hash = S.role === 'admin' ? '#/admin' : '#/';
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = 'Save password'; }
   });
 }
 
@@ -353,6 +405,7 @@ function shell(r) {
 let lastMain = '', firstPaint = true;
 async function render() {
   const seq = ++renderSeq;
+  if (route().name === 'reset') return renderReset(route().q.get('th'));
   if (!api.getSession() || !S.role) return renderLogin();
   let r = route();
   if (S.role === 'none') {
@@ -476,6 +529,7 @@ function postCard(p) {
     <div class="thumb t-${p.type}">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 24)}<span class="thumb-badge">${ttile(p.type, 12)}</span></div>
     <div class="pinfo"><div class="pmeta">${typeChip(p.type)}${statusPill(p)}</div>
       <div class="ptitle">${esc(short(p.title || TYPES[p.type].label, 30))}</div>
+      <div class="ptime">${icon('clock', 12)}${fmtTime(p.post_time)}</div>
       ${snippet(p) ? `<div class="psnip">${esc(snippet(p))}</div>` : ''}</div>
     ${icon('chevron-right', 16, 'chev')}</button>`;
 }
@@ -485,7 +539,7 @@ function boardCard(p) {
   return `<button class="bcard t-${p.type}" data-act="open" data-id="${p.id}">
     <div class="bthumb">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 22)}<span class="bt-tile">${ttile(p.type, 12)}</span>${p.status === 'posted' ? `<span class="okb">${icon('check', 12)}</span>` : ''}</div>
     <div class="bt">${esc(short(p.title || TYPES[p.type].label, 16))}</div>
-    <div class="bs ${s.key}">${s.label}</div></button>`;
+    <div class="bs ${s.key}">${fmtTime(p.post_time)} · ${s.label}</div></button>`;
 }
 
 function monthGrid({ y, m, posts, selDate, act, chip }) {
@@ -510,7 +564,7 @@ function calTool({ badgeDate, title, sub, act }) {
 
 function viewHome() {
   const wide = wideMQ.matches, ws = S.weekStart, t = todayStr();
-  const thisWk = ymd(mondayOf(new Date())) === ymd(ws);
+  const thisWk = ymd(mondayOf(lnow())) === ymd(ws);
   const list = S.posts.filter((p) => S.filter === 'all' || p.type === S.filter);
   const counts = { all: S.posts.length };
   Object.keys(TYPES).forEach((k) => (counts[k] = S.posts.filter((p) => p.type === k).length));
@@ -518,7 +572,7 @@ function viewHome() {
   let head, body;
   if (S.tab === 'week') {
     const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
-    head = calTool({ badgeDate: thisWk ? new Date() : ws, title: thisWk ? 'This week' : weekRange(ws), sub: thisWk ? weekRange(ws) : `Week of ${ws.getDate()} ${MONTHS[ws.getMonth()]}`, act: 'week' });
+    head = calTool({ badgeDate: thisWk ? lnow() : ws, title: thisWk ? 'This week' : weekRange(ws), sub: thisWk ? weekRange(ws) : `Week of ${ws.getDate()} ${MONTHS[ws.getMonth()]}`, act: 'week' });
     if (wide) {
       body = `<div class="board">${days.map((d) => {
         const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
@@ -590,6 +644,7 @@ function viewDetail(pid) {
       <div class="d-media">${viewer}</div>
       <div class="d-info">
         <h2>${esc(p.title || TYPES[p.type].label)}</h2>
+        <div class="when">${icon('clock', 17)}<span>Post on <b>${longDate(p.scheduled_date)}</b> at <b>${fmtTime(p.post_time)}</b> <small>(UK time)</small></span></div>
         ${actionsHtml(p, media)}
         ${p.notes ? `<div class="note">${icon('info', 17)}<p>${esc(p.notes)}</p></div>` : ''}
         <h3 class="h-sec">Captions</h3>
@@ -617,6 +672,7 @@ async function downloadPost(p) {
   }
   S.justDownloaded = p.id;
   toast('Download started');
+  setTimeout(() => askPosted(p), 1500);
   const pid = route().pid;
   if (pid === p.id) { const mk = $('[data-act=mark]'); mk?.classList.add('accent'); }
 }
@@ -632,6 +688,16 @@ async function sharePost(p) {
   if (!navigator.canShare({ files })) throw new Error('Sharing files isn’t supported on this device. Use Download instead.');
   await navigator.share({ files, title: p.title || TYPES[p.type].label });
   S.justDownloaded = p.id;
+}
+
+/* ---------- "Posted it?" prompt after download / copy ---------- */
+function askPosted(p) {
+  if (!p || p.status === 'posted' || S.asked === p.id || $('.askbar')) return;
+  S.asked = p.id;
+  const el = document.createElement('div');
+  el.className = 'askbar'; el.dataset.pid = p.id;
+  el.innerHTML = `<span>${icon('send', 16)}Have you posted it?</span><button class="btn sm primary" data-act="ask-yes">${icon('check', 15)}Mark as posted</button><button class="icon-btn sm" data-act="ask-no" aria-label="Not yet">${icon('x', 16)}</button>`;
+  document.body.appendChild(el);
 }
 
 async function setPosted(p, posted) {
@@ -669,6 +735,7 @@ function viewAccount() {
   return `<div class="page narrow">${head}
     ${admin ? '' : `<section class="card pad"><h3>Your social accounts</h3><p class="muted">Add your links so every post can take you straight to the right app.</p>
       <form id="socials" class="stack">${socialInputs(S.client)}<p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save links</button></div></form></section>`}
+    ${admin ? '' : `<section class="card pad row-card"><div><h3>Reminder emails</h3><p class="muted">We email you when new content is added, 2 hours and 15 minutes before it’s due, and if it’s overdue (UK time).</p></div><button type="button" class="switch ${S.client?.notify !== false ? 'on' : ''}" data-act="notify" role="switch" aria-checked="${S.client?.notify !== false}"><i></i></button></section>`}
     ${sizeToggle()}
     <section class="card pad row-card"><div><h3>Click sounds</h3><p class="muted">A soft tick when you tap a button.</p></div><button type="button" class="switch ${soundOn() ? 'on' : ''}" data-act="sound" role="switch" aria-checked="${soundOn()}"><i></i></button></section>
     <section class="card pad"><h3>${admin ? 'Profile and login' : 'Change password'}</h3>
@@ -846,12 +913,12 @@ function initEditor(r) {
   if (E && E.key === key) return;
   const posts = S.adminPosts[r.cid] || [];
   if (r.pid === 'new') {
-    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
+    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), time: '10:00', title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
     CAPS.forEach(([k]) => (E[k] = ''));
   } else {
     const p = posts.find((x) => x.id === r.pid);
     if (!p) { E = null; return; }
-    E = { key, cid: r.cid, id: p.id, type: p.type, date: p.scheduled_date, title: p.title || '', notes: p.notes || '', removed: [], dirty: false, saving: false, prog: null,
+    E = { key, cid: r.cid, id: p.id, type: p.type, date: p.scheduled_date, time: hhmm(p.post_time), title: p.title || '', notes: p.notes || '', removed: [], dirty: false, saving: false, prog: null,
       media: mediaOf(p).map((m) => ({ id: m.id, path: m.path, kind: m.kind, existing: true })),
       thumbs: (p.post_media || []).filter((m) => m.kind === 'thumb') };
     CAPS.forEach(([k]) => (E[k] = p[k] || ''));
@@ -875,6 +942,8 @@ function viewEditor(r) {
     <form class="sheet-body ed" id="editor" autocomplete="off">
       <div class="seg wide">${Object.entries(TYPES).map(([k, v]) => `<button type="button" class="${E.type === k ? 'on' : ''}" data-act="ed-type" data-v="${k}" ${E.id ? 'disabled' : ''}>${icon(v.icon, 16)}${v.label}</button>`).join('')}</div>
       <div class="grid2"><label class="field"><span>Post date</span><input type="date" data-f="date" value="${E.date}" required /></label>
+        <label class="field"><span>Post time <small>(UK time)</small></span><input type="time" data-f="time" value="${E.time}" required /></label></div>
+      <div class="grid2" style="grid-template-columns:1fr">
         <label class="field"><span>Title <small>(only the client sees this)</small></span><input data-f="title" value="${esc(E.title)}" placeholder="e.g. Spring offer" /></label></div>
       <div class="field"><span>${E.type === 'reel' ? 'Reel video' : E.type === 'post' ? 'Image' : 'Carousel images'} <small>${TYPES[E.type].hint}</small></span>
         <div class="mlist">${mediaHtml}</div>
@@ -883,7 +952,7 @@ function viewEditor(r) {
       </div>
       <h3 class="h-sec">Captions</h3>
       ${CAPS.map(([k, label]) => `<label class="field"><span class="lbl">${plat(k) ? brand(plat(k)[0], 20) : ''}${label}</span><textarea data-f="${k}" rows="${k === 'hashtags' || k === 'caption_pinned' ? 2 : 4}">${esc(E[k])}</textarea></label>`).join('')}
-      <label class="field"><span>Note for the client <small>(e.g. best time to post)</small></span><textarea data-f="notes" rows="2">${esc(E.notes)}</textarea></label>
+      <label class="field"><span>Note for the client <small>(e.g. a tip or reminder)</small></span><textarea data-f="notes" rows="2">${esc(E.notes)}</textarea></label>
       <p class="form-err" id="ed-err" hidden></p>
       ${E.prog ? `<div class="upl"><div class="bar"><i style="width:${E.prog.pct}%"></i></div><small>${esc(E.prog.text)}</small></div>` : ''}
       <div class="ed-actions">${E.id ? `<button type="button" class="btn danger-ghost" data-act="ed-del" ${E.saving ? 'disabled' : ''}>${icon('trash-2', 16)}Delete</button>` : '<span></span>'}
@@ -945,7 +1014,7 @@ async function saveEditor() {
   if (E.type !== 'carousel' && n !== 1) return fail(E.type === 'reel' ? 'Please add the reel video.' : 'Please add the image.');
 
   E.saving = true; E.prog = { pct: 2, text: 'Saving…' }; rerenderEditor();
-  const row = { type: E.type, title: E.title.trim(), scheduled_date: E.date, notes: E.notes.trim() || null };
+  const row = { type: E.type, title: E.title.trim(), scheduled_date: E.date, post_time: E.time || '10:00', notes: E.notes.trim() || null };
   CAPS.forEach(([k]) => (row[k] = E[k].trim() || null));
   const uploaded = [];
   let post, created = false;
@@ -1099,12 +1168,12 @@ document.addEventListener('click', async (e) => {
       case 'sound': try { localStorage.setItem('bcs.sound', soundOn() ? '0' : '1'); } catch {} lastMain = ''; render(); break;
       case 'collapse': S.collapsed = !S.collapsed; try { localStorage.setItem('bcs.side', S.collapsed ? '1' : '0'); } catch {} $('.shell')?.classList.toggle('collapsed', S.collapsed); break;
       case 'goto': location.hash = el.dataset.href; break;
-      case 'cal-today': { const d = new Date(); S.weekStart = mondayOf(d); S.month = { y: d.getFullYear(), m: d.getMonth() }; S.selDate = ymd(d); render(); break; }
-      case 'acal-today': { const d = new Date(); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; S.adminDate = ymd(d); render(); break; }
+      case 'cal-today': { const d = lnow(); S.weekStart = mondayOf(d); S.month = { y: d.getFullYear(), m: d.getMonth() }; S.selDate = ymd(d); render(); break; }
+      case 'acal-today': { const d = lnow(); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; S.adminDate = ymd(d); render(); break; }
       case 'tab': S.tab = el.dataset.v; render(); break;
       case 'week-prev': S.weekStart = addDays(S.weekStart, -7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
       case 'week-next': S.weekStart = addDays(S.weekStart, 7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
-      case 'week-today': S.weekStart = mondayOf(new Date()); S.month = { y: now0.getFullYear(), m: now0.getMonth() }; render(); break;
+      case 'week-today': S.weekStart = mondayOf(lnow()); S.month = { y: now0.getFullYear(), m: now0.getMonth() }; render(); break;
       case 'cal-prev': case 'cal-next': { const d = new Date(S.month.y, S.month.m + (act === 'cal-next' ? 1 : -1), 1); S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
       case 'cal-day': {
         S.selDate = el.dataset.date; render();
@@ -1116,7 +1185,7 @@ document.addEventListener('click', async (e) => {
       case 'close': closeOverlay('#/'); break;
       case 'copy': {
         const p = S.posts.find((x) => x.id === r.pid);
-        if (await copyText(p[el.dataset.k])) { toast(`${el.dataset.label} copied`); el.innerHTML = icon('check', 15) + 'Copied'; el.classList.add('ok'); setTimeout(() => { el.innerHTML = icon('copy', 15) + 'Copy'; el.classList.remove('ok'); }, 1600); }
+        if (await copyText(p[el.dataset.k])) { toast(`${el.dataset.label} copied`); el.innerHTML = icon('check', 15) + 'Copied'; el.classList.add('ok'); setTimeout(() => askPosted(p), 1400); setTimeout(() => { el.innerHTML = icon('copy', 15) + 'Copy'; el.classList.remove('ok'); }, 1600); }
         else toast('Could not copy. Please select the text and copy it manually.', 'err');
         break;
       }
@@ -1127,6 +1196,9 @@ document.addEventListener('click', async (e) => {
         triggerDownload(u, `${slug(S.client.business_name)}-${p.scheduled_date}-slide-${+el.dataset.i + 1}.${m.path.split('.').pop()}`); break;
       }
       case 'share': { el.disabled = true; try { await sharePost(S.posts.find((x) => x.id === r.pid)); } catch (ex) { if (ex.name !== 'AbortError') toast(ex.message, 'err'); } finally { el.disabled = false; } break; }
+      case 'ask-yes': { const pp = S.posts.find((x) => x.id === el.closest('.askbar').dataset.pid); el.closest('.askbar').remove(); await setPosted(pp, true); break; }
+      case 'ask-no': el.closest('.askbar').remove(); break;
+      case 'notify': { const on = !(S.client.notify !== false); try { await api.rpc('set_my_notify', { p_on: on }); S.client.notify = on; toast(on ? 'Reminder emails are on' : 'Reminder emails are off'); lastMain = ''; render(); } catch (ex) { toast(ex.message, 'err'); } break; }
       case 'mark': await setPosted(S.posts.find((x) => x.id === r.pid), true); break;
       case 'unpost': await setPosted(S.posts.find((x) => x.id === r.pid), false); break;
 
