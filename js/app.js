@@ -4,7 +4,7 @@ import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, ex
 
 /* ====================== constants ====================== */
 const TYPES = {
-  reel: { label: 'Reel', plural: 'Reels', icon: 'circle-play', hint: 'One 9:16 video (MP4 recommended)' },
+  reel: { label: 'Reel', plural: 'Reels', icon: 'video', hint: 'One 9:16 video (MP4 recommended)' },
   post: { label: 'Post', plural: 'Posts', icon: 'image', hint: 'One image' },
   carousel: { label: 'Carousel', plural: 'Carousels', icon: 'gallery-horizontal', hint: '2 to 10 images, in order' },
 };
@@ -38,6 +38,8 @@ const S = {
   drawer: false,
   menu: false,
   canBack: false,
+  collapsed: (() => { try { return localStorage.getItem('bcs.side') === '1'; } catch { return false; } })(),
+  selDate: ymd(now0),
 };
 let E = null; // admin editor state
 let renderSeq = 0;
@@ -93,7 +95,7 @@ const statusPill = (p) => {
   const s = status(p);
   return `<span class="pill ${s.key}">${icon(s.icon, 13)}${s.label}</span>`;
 };
-const typeChip = (t) => `<span class="chip t-${t}">${icon(TYPES[t].icon, 13)}${TYPES[t].label}</span>`;
+const typeChip = (t) => `<span class="chip t-${t}">${icon(TYPES[t].icon, 12)}${TYPES[t].label}</span>`;
 
 function monthStats(posts, y, m) {
   const items = posts.filter((p) => { const d = parseYmd(p.scheduled_date); return d.getFullYear() === y && d.getMonth() === m; });
@@ -245,6 +247,7 @@ async function boot() {
     try { await loadIdentity(); } catch (e) { await api.signOut(); S.role = null; }
   }
   addEventListener('hashchange', () => { S.drawer = false; S.menu = false; render(); });
+  wideMQ.addEventListener('change', () => { if (api.getSession() && S.role === 'client' && route().name !== 'account') render(); });
   render();
 }
 
@@ -285,38 +288,59 @@ async function logout() {
 }
 
 /* ====================== shell ====================== */
+const initials = (s) => (s || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+const short = (t, n = 14) => { t = (t || '').trim(); return t.length > n ? t.slice(0, n).trimEnd() + '…' : t; };
+const avatar = (path, name, cls = '') => `<span class="avatar ${cls}">${esc(initials(name))}${path ? `<img data-sign="${esc(path)}" alt="" />` : ''}</span>`;
+const adminName = (ad) => ad?.name || (ad?.email || 'Admin').split('@')[0];
+const myAdmin = () => S.admins.find((a) => a.user_id === S.user?.id);
+const photoField = (kind, id, inner) => `<label class="photo" title="Change photo">${inner}<i class="cam">${icon('camera', 13)}</i><input type="file" accept="image/*" data-photo="${kind}:${id}" hidden /></label>`;
+
 function shell(r) {
   const admin = S.role === 'admin';
   const nav = admin
     ? [
-        ['#/admin', 'users', 'Clients', r.name.startsWith('admin'), ''],
-        ['#/team', 'user', 'Team', r.name === 'team', ''],
+        ['#/admin', 'layout-dashboard', 'Clients', r.name === 'admin' || r.name === 'admin-client' || r.name === 'admin-edit', ''],
+        ['#/team', 'users', 'Team', r.name === 'team', ''],
         ['#/account', 'settings', 'Account', r.name === 'account', ''],
-      ]
+      ].map(([href, ic, label, on]) => `<a class="nav-item ${on ? 'on' : ''}" href="${href}" title="${label}">${icon(ic, 18)}<span>${label}</span></a>`)
     : [
-        ['#/', 'home', 'This week', (r.name === 'home' || r.name === 'detail') && S.filter === 'all', 'all'],
-        ['#/', 'circle-play', 'Reels', S.filter === 'reel' && r.name !== 'account', 'reel'],
-        ['#/', 'image', 'Posts', S.filter === 'post' && r.name !== 'account', 'post'],
-        ['#/', 'gallery-horizontal', 'Carousels', S.filter === 'carousel' && r.name !== 'account', 'carousel'],
-        ['#/account', 'settings', 'Account', r.name === 'account', ''],
-      ];
-  const name = admin ? 'Be Chosen Studio' : S.client?.business_name || 'Your business';
-  const sub = admin ? 'Admin' : S.user?.email || '';
+        ['week', 'all', 'layout-dashboard', 'Overview', S.tab === 'week' && S.filter === 'all' && r.name !== 'account'],
+        ['month', 'all', 'calendar-days', 'Calendar', S.tab === 'month' && S.filter === 'all' && r.name !== 'account'],
+        ['week', 'reel', 'video', 'Reels', S.filter === 'reel' && r.name !== 'account'],
+        ['week', 'post', 'image', 'Posts', S.filter === 'post' && r.name !== 'account'],
+        ['week', 'carousel', 'gallery-horizontal', 'Carousels', S.filter === 'carousel' && r.name !== 'account'],
+      ].map(([tab, f, ic, label, on]) => `<a class="nav-item ${on ? 'on' : ''}" href="#/" data-act="view" data-tab="${tab}" data-f="${f}" title="${label}">${icon(ic, 18)}<span>${label}</span></a>`)
+        .concat([`<a class="nav-item ${r.name === 'account' ? 'on' : ''}" href="#/account" title="Account">${icon('settings', 18)}<span>Account</span></a>`]);
+
+  let extra = '';
+  if (admin) {
+    extra = `<div class="sec"><span>Clients</span><button class="icon-btn sm" data-act="new-client" aria-label="New client">${icon('plus', 15)}</button></div>
+      <div class="nav sub">${S.clients.map((c) => `<a class="nav-item ${r.cid === c.id ? 'on' : ''}" href="#/admin/${c.id}" title="${esc(c.business_name)}">${avatar(c.logo_path, c.business_name, 'sm')}<span>${esc(short(c.business_name, 22))}</span></a>`).join('') || '<p class="side-empty">No clients yet</p>'}</div>`;
+  } else {
+    const { total, done } = monthStats(S.posts, S.month.y, S.month.m);
+    extra = `<div class="side-card"><div class="eyebrow">${MONTHS[S.month.m]}</div><div class="sc-num"><b>${done}</b> of ${total} posted</div><div class="bar sm"><i style="width:${total ? Math.round((done / total) * 100) : 0}%"></i></div></div>`;
+  }
+
+  const me = admin ? myAdmin() : null;
+  const name = admin ? adminName(me) : S.client?.business_name || 'Your business';
+  const sub = admin ? 'Team member' : S.user?.email || '';
+  const pic = admin ? me?.avatar_path : S.client?.logo_path;
   const titles = { home: 'Content', detail: 'Content', account: 'Account', team: 'Team', admin: 'Clients', 'admin-client': 'Client', 'admin-edit': 'Client' };
-  return `<div class="shell ${S.drawer ? 'drawer-open' : ''}">
+  return `<div class="shell ${S.drawer ? 'drawer-open' : ''} ${S.collapsed ? 'collapsed' : ''}">
     <aside class="side">
       <div class="side-top"><a href="${admin ? '#/admin' : '#/'}" class="brand"><img src="assets/logo.png" alt="Be Chosen Studio" /></a>
+        <button class="icon-btn sm side-toggle" data-act="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">${icon('panel-left', 18)}</button>
         <button class="icon-btn side-close" data-act="drawer" aria-label="Close menu">${icon('x')}</button></div>
-      <nav class="nav">${nav.map(([href, ic, label, on, f]) => `<a class="nav-item ${on ? 'on' : ''}" href="${href}" ${f ? `data-act="filter" data-v="${f}"` : ''}>${icon(ic, 19)}<span>${label}</span></a>`).join('')}</nav>
+      <div class="side-scroll"><nav class="nav">${nav.join('')}</nav>${extra}</div>
       <div class="side-foot">
-        ${S.menu ? `<div class="pop"><a class="nav-item" href="#/account">${icon('settings', 18)}<span>Account settings</span></a><button class="nav-item" data-act="logout">${icon('log-out', 18)}<span>Sign out</span></button></div>` : ''}
-        <button class="user" data-act="menu"><span class="avatar">${esc(name.trim()[0] || 'B').toUpperCase()}</span>
-          <span class="who"><b>${esc(name)}</b><small>${esc(sub)}</small></span>${icon('chevron-up', 16)}</button>
+        ${S.menu ? `<div class="pop"><a class="nav-item" href="#/account">${icon('settings', 17)}<span>Account settings</span></a><button class="nav-item" data-act="logout">${icon('log-out', 17)}<span>Sign out</span></button></div>` : ''}
+        <button class="user" data-act="menu" title="${esc(name)}">${avatar(pic, name)}
+          <span class="who"><b>${esc(name)}</b><small>${esc(sub)}</small></span>${icon('chevron-up', 15)}</button>
       </div>
     </aside>
     <div class="scrim" data-act="drawer"></div>
     <div class="content">
-      <header class="topbar"><button class="icon-btn" data-act="drawer" aria-label="Open menu">${icon('menu', 22)}</button><span class="topbar-title">${titles[r.name] || ''}</span><img class="topbar-mark" src="assets/favicon.png" alt="" /></header>
+      <header class="topbar"><button class="icon-btn" data-act="drawer" aria-label="Open menu">${icon('menu', 21)}</button><span class="topbar-title">${titles[r.name] || ''}</span>${avatar(pic, name, 'sm')}</header>
       <main id="main"></main>
     </div>
   </div>`;
@@ -360,7 +384,14 @@ async function render() {
 }
 
 /* ====================== client: home ====================== */
-function progressCard(posts, y, m) {
+const wideMQ = matchMedia('(min-width: 1100px)');
+const ttile = (t, s = 13) => `<i class="ttile t-${t}">${icon(TYPES[t].icon, s)}</i>`;
+const evChip = (p, attrs) => {
+  const title = p.title || TYPES[p.type].label;
+  return `<span class="ev t-${p.type} ${p.status === 'posted' ? 'done' : ''}" ${attrs} title="${esc(title)}">${icon(TYPES[p.type].icon, 12)}<b>${esc(short(title))}</b>${p.status === 'posted' ? icon('check', 11, 'ev-ok') : ''}</span>`;
+};
+
+function statsRow(posts, y, m) {
   const { total, done } = monthStats(posts, y, m);
   const pct = total ? Math.round((done / total) * 100) : 0;
   const streak = weekStreak(posts);
@@ -368,73 +399,92 @@ function progressCard(posts, y, m) {
     : done === 0 ? 'Let’s get the first one out today.'
     : pct < 50 ? 'Good start. Keep the rhythm going.'
     : pct < 100 ? 'Over halfway. Keep it up!'
-    : 'Every post is out this month. Brilliant consistency!';
+    : 'Every post is out this month. Brilliant!';
   const next = posts.filter((p) => p.status !== 'posted').sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date))[0];
-  return `<section class="card prog">
-    <div class="prog-top"><div><div class="eyebrow">${MONTHS[m]} progress</div><div class="prog-num"><b>${done}</b><span> of ${total} posted</span></div></div>
-      ${streak ? `<span class="streak" title="Weeks in a row with everything posted">${icon('flame', 16)}${streak}-week streak</span>` : ''}</div>
-    <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
-    <p class="prog-msg">${icon('sparkles', 15)}${msg}</p>
-    ${next ? `<button class="next" data-act="open" data-id="${next.id}"><span class="eyebrow">Next up</span><span class="next-row">${typeChip(next.type)}<b>${esc(next.title || TYPES[next.type].label)}</b><em>${longDate(next.scheduled_date)}</em></span>${icon('chevron-right', 18)}</button>` : ''}
-  </section>`;
+  const inMonth = posts.filter((p) => { const d = parseYmd(p.scheduled_date); return d.getFullYear() === y && d.getMonth() === m; });
+  return `<div class="stats">
+    <section class="card sc"><div class="sc-top"><span class="eyebrow">${MONTHS[m]} progress</span>${streak ? `<span class="streak" title="Weeks in a row with everything posted">${icon('flame', 14)}${streak}-week streak</span>` : ''}</div>
+      <div class="big"><b>${done}</b><span> of ${total} posted</span></div>
+      <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
+      <p class="sc-msg">${icon('sparkles', 14)}${msg}</p></section>
+    <section class="card sc"><span class="eyebrow">Next up</span>
+      ${next ? `<button class="next" data-act="open" data-id="${next.id}">${ttile(next.type, 15)}<span class="nx"><b>${esc(short(next.title || TYPES[next.type].label, 26))}</b><small>${longDate(next.scheduled_date)}</small></span>${icon('chevron-right', 16)}</button>` : '<p class="muted">You’re all caught up.</p>'}</section>
+    <section class="card sc hide-sm"><span class="eyebrow">This month</span>
+      <div class="mix">${Object.entries(TYPES).map(([k, v]) => { const it = inMonth.filter((p) => p.type === k); return `<span class="mx">${ttile(k, 13)}<b>${it.filter((p) => p.status === 'posted').length}/${it.length}</b><small>${v.plural}</small></span>`; }).join('')}</div></section>
+  </div>`;
 }
 
 function postCard(p) {
   const tp = thumbOf(p);
   return `<button class="pcard" data-act="open" data-id="${p.id}">
-    <div class="thumb t-${p.type}">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 26)}
-      ${p.type === 'reel' ? `<span class="thumb-badge">${icon('circle-play', 14)}</span>` : p.type === 'carousel' ? `<span class="thumb-badge">${icon('gallery-horizontal', 14)}</span>` : ''}</div>
+    <div class="thumb t-${p.type}">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 24)}<span class="thumb-badge">${ttile(p.type, 12)}</span></div>
     <div class="pinfo"><div class="pmeta">${typeChip(p.type)}${statusPill(p)}</div>
-      <div class="ptitle">${esc(p.title || TYPES[p.type].label)}</div>
+      <div class="ptitle">${esc(short(p.title || TYPES[p.type].label, 30))}</div>
       ${snippet(p) ? `<div class="psnip">${esc(snippet(p))}</div>` : ''}</div>
-    ${icon('chevron-right', 18, 'chev')}</button>`;
+    ${icon('chevron-right', 16, 'chev')}</button>`;
 }
 
-function calendarCard({ y, m, posts, selWeek, selDate, act, cellExtra }) {
-  const t = todayStr();
-  const cells = monthCells(y, m);
-  const wsKey = selWeek ? ymd(selWeek) : null;
-  const by = {};
+function boardCard(p) {
+  const tp = thumbOf(p), s = status(p);
+  return `<button class="bcard t-${p.type}" data-act="open" data-id="${p.id}">
+    <div class="bthumb">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 22)}<span class="bt-tile">${ttile(p.type, 12)}</span>${p.status === 'posted' ? `<span class="okb">${icon('check', 12)}</span>` : ''}</div>
+    <div class="bt">${esc(short(p.title || TYPES[p.type].label, 16))}</div>
+    <div class="bs ${s.key}">${s.label}</div></button>`;
+}
+
+function monthGrid({ y, m, posts, selDate, act, chip }) {
+  const t = todayStr(), by = {};
   posts.forEach((p) => (by[p.scheduled_date] ||= []).push(p));
-  return `<section class="card cal">
-    <div class="cal-head"><strong>${MONTHS[m]} ${y}</strong><div class="cal-nav">
-      <button class="icon-btn sm" data-act="${act}-prev" aria-label="Previous month">${icon('chevron-left', 18)}</button>
-      <button class="icon-btn sm" data-act="${act}-next" aria-label="Next month">${icon('chevron-right', 18)}</button></div></div>
-    <div class="cal-grid dow">${DOW.map((d) => `<span>${d[0]}</span>`).join('')}</div>
-    <div class="cal-grid days">${cells.map((d) => {
+  return `<div class="mgrid"><div class="mdow">${DOW.map((d) => `<span>${d}</span>`).join('')}</div>
+    <div class="mcells">${monthCells(y, m).map((d) => {
       const k = ymd(d), items = by[k] || [];
-      const inWeek = wsKey && ymd(mondayOf(d)) === wsKey;
-      return `<button class="cell ${d.getMonth() !== m ? 'dim' : ''} ${k === t ? 'today' : ''} ${inWeek ? 'inweek' : ''} ${k === selDate ? 'sel' : ''}" data-act="${act}-day" data-date="${k}">
-        <span class="cn">${d.getDate()}</span>${cellExtra ? cellExtra(items) : `<i class="dots">${items.slice(0, 3).map((p) => `<b class="dot t-${p.type} ${p.status === 'posted' ? 'done' : ''}"></b>`).join('')}</i>`}</button>`;
-    }).join('')}</div>
-    <div class="legend"><span><b class="dot t-reel"></b>Reel</span><span><b class="dot t-post"></b>Post</span><span><b class="dot t-carousel"></b>Carousel</span><span><b class="dot done"></b>Posted</span></div>
-  </section>`;
+      return `<div class="mcell ${d.getMonth() !== m ? 'dim' : ''} ${k === t ? 'today' : ''} ${k === selDate ? 'sel' : ''}" data-act="${act}-day" data-date="${k}" role="button" tabindex="0" aria-label="${longDate(k)}">
+        <span class="mn">${d.getDate()}</span><div class="evs">${items.slice(0, 3).map(chip).join('')}${items.length > 3 ? `<span class="more">+${items.length - 3}</span>` : ''}</div></div>`;
+    }).join('')}</div></div>`;
+}
+
+const legend = () => `<div class="legend">${Object.entries(TYPES).map(([k, v]) => `<span>${ttile(k, 11)}${v.label}</span>`).join('')}<span><i class="ttile ok">${icon('check', 11)}</i>Posted</span></div>`;
+
+function calTool({ badgeDate, title, sub, act }) {
+  const d = badgeDate;
+  return `<div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[d.getMonth()]}</small><b>${d.getDate()}</b></div><div><h2>${title}</h2><p class="muted">${sub}</p></div></div>
+    <div class="ctools"><div class="navgrp"><button class="icon-btn sm" data-act="${act}-prev" aria-label="Previous">${icon('chevron-left', 17)}</button><button data-act="cal-today">Today</button><button class="icon-btn sm" data-act="${act}-next" aria-label="Next">${icon('chevron-right', 17)}</button></div>
+    <div class="seg sm"><button class="${S.tab === 'week' ? 'on' : ''}" data-act="tab" data-v="week">Week</button><button class="${S.tab === 'month' ? 'on' : ''}" data-act="tab" data-v="month">Month</button></div></div></div>`;
 }
 
 function viewHome() {
-  const ws = S.weekStart, thisWk = ymd(mondayOf(new Date())) === ymd(ws);
-  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+  const wide = wideMQ.matches, ws = S.weekStart, t = todayStr();
+  const thisWk = ymd(mondayOf(new Date())) === ymd(ws);
   const list = S.posts.filter((p) => S.filter === 'all' || p.type === S.filter);
-  const t = todayStr();
   const counts = { all: S.posts.length };
   Object.keys(TYPES).forEach((k) => (counts[k] = S.posts.filter((p) => p.type === k).length));
-  const groups = days.map((d) => {
-    const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
-    if (!items.length) return '';
-    return `<div class="day" id="day-${k}"><div class="day-label"><span class="dow">${DOW[(d.getDay() + 6) % 7]}</span><span class="dnum">${d.getDate()}</span>${k === t ? '<span class="tag">Today</span>' : ''}</div><div class="cards">${items.map(postCard).join('')}</div></div>`;
-  }).join('');
-  const empty = `<div class="empty">${icon('calendar', 28)}<h3>Nothing scheduled this week</h3><p class="muted">Use the calendar to jump to another week, or check back soon. New content is added by your Be Chosen Studio team.</p></div>`;
-  return `<div class="home" data-tab="${S.tab}">
-    <div class="prog-slot">${progressCard(S.posts, S.month.y, S.month.m)}</div>
-    <div class="tabs seg"><button class="${S.tab === 'week' ? 'on' : ''}" data-act="tab" data-v="week">${icon('home', 16)}Week</button><button class="${S.tab === 'month' ? 'on' : ''}" data-act="tab" data-v="month">${icon('calendar', 16)}Calendar</button></div>
-    <section class="week">
-      <div class="week-head"><div><h1>${thisWk ? 'This week' : weekRange(ws)}</h1><p class="muted">${thisWk ? weekRange(ws) : 'Week view'}</p></div>
-        <div class="week-nav"><button class="icon-btn" data-act="week-prev" aria-label="Previous week">${icon('chevron-left')}</button>${thisWk ? '' : '<button class="btn sm" data-act="week-today">Today</button>'}<button class="icon-btn" data-act="week-next" aria-label="Next week">${icon('chevron-right')}</button></div></div>
-      <div class="chips-row">${[['all', 'All', 'sparkles'], ...Object.entries(TYPES).map(([k, v]) => [k, v.plural, v.icon])].map(([k, l, ic]) => `<button class="fchip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${icon(ic, 15)}${l}<em>${counts[k]}</em></button>`).join('')}</div>
-      ${groups || empty}
-    </section>
-    <div class="cal-slot">${calendarCard({ y: S.month.y, m: S.month.m, posts: list, selWeek: ws, act: 'cal' })}</div>
-  </div>`;
+  const chips = `<div class="chips-row">${[['all', 'All', 'sparkles'], ...Object.entries(TYPES).map(([k, v]) => [k, v.plural, v.icon])].map(([k, l, ic]) => `<button class="fchip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${icon(ic, 14)}${l}<em>${counts[k]}</em></button>`).join('')}</div>`;
+  let head, body;
+  if (S.tab === 'week') {
+    const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+    head = calTool({ badgeDate: thisWk ? new Date() : ws, title: thisWk ? 'This week' : weekRange(ws), sub: thisWk ? weekRange(ws) : `Week of ${ws.getDate()} ${MONTHS[ws.getMonth()]}`, act: 'week' });
+    if (wide) {
+      body = `<div class="board">${days.map((d) => {
+        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
+        return `<div class="bcol ${k === t ? 'today' : ''}"><div class="bhead"><span>${DOW[(d.getDay() + 6) % 7]}</span><b class="dn">${d.getDate()}</b></div><div class="bbody">${items.map(boardCard).join('') || '<span class="bempty">No content</span>'}</div></div>`;
+      }).join('')}</div>`;
+    } else {
+      const groups = days.map((d) => {
+        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
+        if (!items.length) return '';
+        return `<div class="day" id="day-${k}"><div class="day-label"><span class="dow">${DOW[(d.getDay() + 6) % 7]}</span><span class="dnum">${d.getDate()}</span>${k === t ? '<span class="tag">Today</span>' : ''}</div><div class="cards">${items.map(postCard).join('')}</div></div>`;
+      }).join('');
+      body = `<div class="wlist">${groups || `<div class="empty">${icon('calendar', 26)}<h3>Nothing scheduled this week</h3><p class="muted">Use the arrows to see another week. New content is added by your Be Chosen Studio team.</p></div>`}</div>`;
+    }
+  } else {
+    const { y, m } = S.month;
+    const n = list.filter((p) => { const d = parseYmd(p.scheduled_date); return d.getFullYear() === y && d.getMonth() === m; }).length;
+    const sel = S.selDate, items = list.filter((p) => p.scheduled_date === sel);
+    head = calTool({ badgeDate: new Date(y, m, y === now0.getFullYear() && m === now0.getMonth() ? now0.getDate() : 1), title: `${MONTHS[m]} ${y}`, sub: `${n} ${n === 1 ? 'item' : 'items'} scheduled`, act: 'cal' });
+    body = monthGrid({ y, m, posts: list, selDate: sel, act: 'cal', chip: (p) => evChip(p, `data-act="open" data-id="${p.id}"`) }) + legend()
+      + `<div class="agenda"><div class="eyebrow">${longDate(sel)}</div>${items.length ? `<div class="cards">${items.map(postCard).join('')}</div>` : '<p class="muted">Nothing scheduled for this day.</p>'}</div>`;
+  }
+  return `<div class="home">${statsRow(S.posts, S.month.y, S.month.m)}<section class="card calcard">${head}${chips}${body}</section></div>`;
 }
 
 /* ====================== client: detail ====================== */
@@ -529,15 +579,32 @@ async function setPosted(p, posted) {
 }
 
 /* ====================== account ====================== */
+async function uploadPhoto(file, folder) {
+  const url = URL.createObjectURL(file);
+  const img = new Image(); img.src = url; await img.decode();
+  const s = 256, c = document.createElement('canvas'); c.width = c.height = s;
+  const k = Math.max(s / img.naturalWidth, s / img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
+  c.getContext('2d').drawImage(img, (s - w) / 2, (s - h) / 2, w, h);
+  URL.revokeObjectURL(url);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+  const path = `${folder}/photo-${Date.now()}.jpg`;
+  await api.upload(path, new File([blob], 'photo.jpg', { type: 'image/jpeg' }));
+  return path;
+}
+
 function viewAccount() {
   const admin = S.role === 'admin';
-  return `<div class="page narrow"><h1>Account</h1><p class="muted">${esc(S.user?.email || '')}</p>
-    <section class="card pad"><h3>${admin ? 'Change email or password' : 'Change password'}</h3>
+  const me = myAdmin();
+  const head = admin
+    ? `<div class="chead">${photoField('admin', S.user.id, avatar(me?.avatar_path, adminName(me), 'xl'))}<div><h1>${esc(adminName(me))}</h1><p class="muted">${esc(S.user?.email || '')}</p></div></div>`
+    : `<div class="chead">${avatar(S.client?.logo_path, S.client?.business_name, 'xl')}<div><h1>${esc(S.client?.business_name || 'Account')}</h1><p class="muted">${esc(S.user?.email || '')}</p></div></div>`;
+  return `<div class="page narrow">${head}
+    <section class="card pad"><h3>${admin ? 'Profile and login' : 'Change password'}</h3>
     <form id="acct" class="stack">
-      ${admin ? `<label class="field"><span>Email</span><input name="email" type="email" value="${esc(S.user?.email || '')}" required /></label>` : ''}
+      ${admin ? `<label class="field"><span>Name</span><input name="name" value="${esc(me?.name || '')}" placeholder="Your name" /></label><label class="field"><span>Email</span><input name="email" type="email" value="${esc(S.user?.email || '')}" required /></label>` : ''}
       <label class="field"><span>New password</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${admin ? 'Leave blank to keep current' : 'At least 8 characters'}" ${admin ? '' : 'required'} /></label>
       <p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save changes</button></div></form></section>
-    <section class="card pad"><h3>Sign out</h3><p class="muted">You’ll need your email and password to sign back in.</p><button class="btn" data-act="logout">${icon('log-out', 18)}Sign out</button></section></div>`;
+    <section class="card pad"><h3>Sign out</h3><p class="muted">You’ll need your email and password to sign back in.</p><button class="btn" data-act="logout">${icon('log-out', 17)}Sign out</button></section></div>`;
 }
 document.addEventListener('submit', async (e) => {
   if (e.target.id !== 'acct') return;
@@ -549,31 +616,62 @@ document.addEventListener('submit', async (e) => {
       const body = {};
       if (f.email.value.trim().toLowerCase() !== (S.user.email || '').toLowerCase()) body.email = f.email.value.trim();
       if (f.password.value) body.password = f.password.value;
-      if (!Object.keys(body).length) throw new Error('Nothing to change.');
-      await api.adminApi('update_self', body);
-      await api.refreshSession(); S.user = api.getSession().user;
+      const nm = f.name.value.trim();
+      const nameChanged = nm !== (myAdmin()?.name || '');
+      if (!Object.keys(body).length && !nameChanged) throw new Error('Nothing to change.');
+      if (Object.keys(body).length) { await api.adminApi('update_self', body); await api.refreshSession(); S.user = api.getSession().user; }
+      if (nameChanged) await api.update('admins', `user_id=eq.${S.user.id}`, { name: nm || null });
+      await loadAdminOverview(); render();
     } else await api.changeOwnPassword(f.password.value);
     f.password.value = ''; toast('Saved');
   } catch (ex) { err.textContent = ex.message; err.hidden = false; }
   btn.disabled = false;
 });
 
+document.addEventListener('change', async (e) => {
+  const inp = e.target, spec = inp.dataset?.photo;
+  if (!spec || !inp.files?.[0]) return;
+  const [kind, id] = spec.split(':'), file = inp.files[0];
+  inp.value = '';
+  if (!file.type.startsWith('image/')) return toast('Please choose an image', 'err');
+  try {
+    toast('Uploading photo…');
+    if (kind === 'admin') {
+      const old = S.admins.find((a) => a.user_id === id)?.avatar_path;
+      const path = await uploadPhoto(file, `avatars/${id}`);
+      await api.update('admins', `user_id=eq.${id}`, { avatar_path: path });
+      if (old) api.removeFiles([old]).catch(() => {});
+    } else {
+      const old = S.clients.find((c) => c.id === id)?.logo_path;
+      const path = await uploadPhoto(file, id);
+      await api.update('clients', `id=eq.${id}`, { logo_path: path });
+      if (old) api.removeFiles([old]).catch(() => {});
+    }
+    await loadAdminOverview(); render(); toast('Photo updated');
+  } catch (ex) { toast(ex.message || 'Could not upload photo', 'err'); }
+});
+
 /* ====================== admin: clients ====================== */
 function viewAdminClients() {
-  const y = now0.getFullYear(), m = now0.getMonth();
+  const y = now0.getFullYear(), m = now0.getMonth(), t = todayStr();
+  const tot = monthStats(S.allPosts, y, m);
+  const overdueAll = S.allPosts.filter((p) => p.status !== 'posted' && p.scheduled_date < t).length;
+  const upcoming = S.allPosts.filter((p) => p.status !== 'posted' && p.scheduled_date >= t).length;
+  const stat = (ic, n, label) => `<section class="card sc stat"><span class="stic">${icon(ic, 17)}</span><div><div class="big"><b>${n}</b></div><small class="muted">${label}</small></div></section>`;
   const cards = S.clients.map((c) => {
     const items = S.allPosts.filter((p) => p.client_id === c.id);
     const { total, done } = monthStats(items, y, m);
-    const next = items.filter((p) => p.status !== 'posted' && p.scheduled_date >= todayStr())[0];
-    const overdue = items.filter((p) => p.status !== 'posted' && p.scheduled_date < todayStr()).length;
-    return `<a class="ccard" href="#/admin/${c.id}"><span class="avatar lg">${esc(c.business_name[0].toUpperCase())}</span>
+    const next = items.filter((p) => p.status !== 'posted' && p.scheduled_date >= t)[0];
+    const overdue = items.filter((p) => p.status !== 'posted' && p.scheduled_date < t).length;
+    return `<a class="ccard" href="#/admin/${c.id}">${avatar(c.logo_path, c.business_name, 'lg')}
       <div class="cinfo"><b>${esc(c.business_name)}</b><small>${esc(c.contact_email || '')}</small>
         <div class="mini"><div class="bar sm"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div><span>${done}/${total} posted in ${MON3[m]}</span></div>
-        <div class="cmeta">${next ? `<span>${icon('calendar', 14)}Next: ${longDate(next.scheduled_date)}</span>` : '<span class="muted">Nothing upcoming</span>'}${overdue ? `<span class="warn">${icon('alert-circle', 14)}${overdue} overdue</span>` : ''}</div></div>${icon('chevron-right', 18, 'chev')}</a>`;
+        <div class="cmeta">${next ? `<span>${icon('calendar', 13)}Next: ${longDate(next.scheduled_date)}</span>` : '<span class="muted">Nothing upcoming</span>'}${overdue ? `<span class="warn">${icon('alert-circle', 13)}${overdue} overdue</span>` : ''}</div></div>${icon('chevron-right', 16, 'chev')}</a>`;
   }).join('');
-  return `<div class="page"><div class="page-head"><div><h1>Clients</h1><p class="muted">${S.clients.length} ${S.clients.length === 1 ? 'business' : 'businesses'}</p></div>
-    <button class="btn primary" data-act="new-client">${icon('plus', 18)}New client</button></div>
-    ${cards ? `<div class="ccards">${cards}</div>` : `<div class="empty">${icon('users', 28)}<h3>No clients yet</h3><p class="muted">Add your first client to create their login and start scheduling content.</p><button class="btn primary" data-act="new-client">${icon('plus', 18)}New client</button></div>`}</div>`;
+  return `<div class="page wide"><div class="page-head"><div><h1>Clients</h1><p class="muted">Everything across your ${S.clients.length === 1 ? 'client' : 'clients'} at a glance</p></div>
+    <button class="btn primary" data-act="new-client">${icon('plus', 17)}New client</button></div>
+    <div class="astats">${stat('users', S.clients.length, 'Clients')}${stat('circle-check', `${tot.done}/${tot.total}`, `Posted in ${MON3[m]}`)}${stat('calendar', upcoming, 'Upcoming')}${stat('alert-circle', overdueAll, 'Overdue')}</div>
+    ${cards ? `<div class="ccards">${cards}</div>` : `<div class="empty">${icon('users', 26)}<h3>No clients yet</h3><p class="muted">Add your first client to create their login and start scheduling content.</p><button class="btn primary" data-act="new-client">${icon('plus', 17)}New client</button></div>`}</div>`;
 }
 
 function newClientModal() {
@@ -581,13 +679,13 @@ function newClientModal() {
     title: 'New client', submit: 'Create client',
     body: `<label class="field"><span>Business name</span><input name="business_name" required placeholder="e.g. Mama’s Finest" /></label>
       <label class="field"><span>Login email</span><input name="email" type="email" required placeholder="owner@business.co.uk" /></label>
-      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share this with the client. They can change it in Account.</small></label>`,
+      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 15)}New</button></div><small class="muted">Share this with the client. They can change it in Account.</small></label>`,
     onSubmit: async (v, close) => {
       const res = await api.adminApi('create_client', v);
       await loadAdminOverview(); close(); toast('Client created');
       modal({ title: 'Share these login details', submit: 'Done', noCancel: true,
         body: `<p class="muted">Send this to ${esc(v.business_name)}. The password won’t be shown again.</p><div class="cred"><div><span>Website</span><b>${esc(location.host)}</b></div><div><span>Email</span><b>${esc(v.email)}</b></div><div><span>Password</span><b>${esc(v.password)}</b></div></div>
-        <button type="button" class="btn" id="copycred">${icon('copy', 16)}Copy details</button>`,
+        <button type="button" class="btn" id="copycred">${icon('copy', 15)}Copy details</button>`,
         onSubmit: async (_, c2) => { c2(); location.hash = `#/admin/${res.client.id}`; } })
         .querySelector('#copycred').onclick = async () => { await copyText(`Be Chosen Studio login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`); toast('Copied'); };
     },
@@ -596,24 +694,29 @@ function newClientModal() {
 
 /* ====================== admin: team ====================== */
 function viewTeam() {
-  const rows = S.admins.map((ad) => {
-    const me = ad.user_id === S.user?.id;
-    return `<div class="trow"><span class="avatar">${esc((ad.email || '?')[0].toUpperCase())}</span><div class="cinfo"><b>${esc(ad.email || 'Admin')}${me ? ' <em class="you">You</em>' : ''}</b><small>Admin · full access</small></div>
-      ${me ? '' : `<button class="btn sm" data-act="admin-reset" data-id="${ad.user_id}">${icon('key-round', 15)}Reset password</button><button class="icon-btn sm danger-ghost" data-act="admin-del" data-id="${ad.user_id}" aria-label="Remove admin">${icon('trash-2', 16)}</button>`}</div>`;
+  const cards = S.admins.map((ad) => {
+    const me = ad.user_id === S.user?.id, n = adminName(ad);
+    return `<article class="tcard">${photoField('admin', ad.user_id, avatar(ad.avatar_path, n, 'xl'))}
+      <b>${esc(n)}${me ? ' <em class="you">You</em>' : ''}</b><small>${esc(ad.email || '')}</small><span class="role">${icon('shield', 12)}Admin</span>
+      <div class="tact"><button class="btn sm" data-act="admin-name" data-id="${ad.user_id}">${icon('pencil', 14)}Name</button>${me ? '' : `<button class="btn sm" data-act="admin-reset" data-id="${ad.user_id}">${icon('key-round', 14)}Password</button><button class="icon-btn sm danger-ghost" data-act="admin-del" data-id="${ad.user_id}" aria-label="Remove admin">${icon('trash-2', 15)}</button>`}</div></article>`;
   }).join('');
-  return `<div class="page narrow"><div class="page-head"><div><h1>Team</h1><p class="muted">Admins can create clients and manage all content.</p></div>
-    <button class="btn primary" data-act="new-admin">${icon('plus', 18)}Add admin</button></div><section class="card">${rows}</section></div>`;
+  return `<div class="page wide"><div class="page-head"><div><h1>Team</h1><p class="muted">${S.admins.length} ${S.admins.length === 1 ? 'member' : 'members'} · admins can create clients and manage all content</p></div>
+    <button class="btn primary" data-act="new-admin">${icon('plus', 17)}Add team member</button></div><div class="tgrid">${cards}</div></div>`;
 }
 
 function newAdminModal() {
   modal({
-    title: 'Add admin', submit: 'Create admin',
-    body: `<label class="field"><span>Email</span><input name="email" type="email" required placeholder="name@bechosenstudio.co.uk" /></label>
-      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share this with them. They can change it in Account.</small></label>`,
+    title: 'Add team member', submit: 'Create admin',
+    body: `<label class="field"><span>Name</span><input name="name" placeholder="e.g. Sara Khan" /></label>
+      <label class="field"><span>Email</span><input name="email" type="email" required placeholder="name@bechosenstudio.co.uk" /></label>
+      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 15)}New</button></div><small class="muted">Share this with them. They can change it in Account.</small></label>`,
     onSubmit: async (v, close) => {
-      await api.adminApi('create_admin', v);
-      await loadAdminOverview(); close(); await copyText(`Be Chosen Studio admin login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`);
-      toast('Admin created. Login details copied'); render();
+      await api.adminApi('create_admin', { email: v.email, password: v.password });
+      await loadAdminOverview();
+      const ad = S.admins.find((a) => (a.email || '').toLowerCase() === v.email.trim().toLowerCase());
+      if (ad && v.name?.trim()) { try { await api.update('admins', `user_id=eq.${ad.user_id}`, { name: v.name.trim() }); await loadAdminOverview(); } catch {} }
+      close(); await copyText(`Be Chosen Studio admin login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`);
+      toast('Added. Login details copied'); render();
     },
   });
 }
@@ -621,21 +724,26 @@ function newAdminModal() {
 /* ====================== admin: client page ====================== */
 function viewAdminClient(cid) {
   const c = S.clients.find((x) => x.id === cid);
-  if (!c) return `<div class="page"><a class="back" href="#/admin">${icon('chevron-left', 18)}Clients</a><div class="empty"><h3>Client not found</h3></div></div>`;
+  if (!c) return `<div class="page"><a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a><div class="empty"><h3>Client not found</h3></div></div>`;
   const posts = S.adminPosts[cid] || [];
   const { y, m } = S.adminMonth;
   const { total, done } = monthStats(posts, y, m);
   const dayItems = posts.filter((p) => p.scheduled_date === S.adminDate);
-  const cellExtra = (items) => `<span class="chipcol">${items.slice(0, 3).map((p) => `<b class="mchip t-${p.type} ${p.status === 'posted' ? 'done' : ''}">${icon(TYPES[p.type].icon, 11)}</b>`).join('')}${items.length > 3 ? `<em>+${items.length - 3}</em>` : ''}</span>`;
+  const n = posts.filter((p) => { const d = parseYmd(p.scheduled_date); return d.getFullYear() === y && d.getMonth() === m; }).length;
+  const bd = new Date(y, m, y === now0.getFullYear() && m === now0.getMonth() ? now0.getDate() : 1);
   return `<div class="page wide" data-cid="${cid}">
-    <a class="back" href="#/admin">${icon('chevron-left', 18)}Clients</a>
-    <div class="page-head"><div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p></div>
-      <div class="row gap"><button class="btn" data-act="reset-pw">${icon('key-round', 16)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 16)}Edit</button><button class="btn danger-ghost" data-act="del-client">${icon('trash-2', 16)}</button></div></div>
+    <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
+    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p></div></div>
+      <div class="row gap"><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
-      ${calendarCard({ y, m, posts, selDate: S.adminDate, act: 'acal', cellExtra })}
+      <section class="card calcard">
+        <div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[bd.getMonth()]}</small><b>${bd.getDate()}</b></div><div><h2>${MONTHS[m]} ${y}</h2><p class="muted">${n} ${n === 1 ? 'item' : 'items'} scheduled</p></div></div>
+          <div class="navgrp"><button class="icon-btn sm" data-act="acal-prev" aria-label="Previous month">${icon('chevron-left', 17)}</button><button data-act="acal-today">Today</button><button class="icon-btn sm" data-act="acal-next" aria-label="Next month">${icon('chevron-right', 17)}</button></div></div>
+        ${monthGrid({ y, m, posts, selDate: S.adminDate, act: 'acal', chip: (p) => evChip(p, `data-act="goto" data-href="#/admin/${cid}/edit/${p.id}"`) })}${legend()}
+      </section>
       <aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
-        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img data-sign="${esc(thumbOf(p))}" alt="" />` : icon(TYPES[p.type].icon, 18)}</span><span class="mi"><b>${esc(p.title || TYPES[p.type].label)}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 16, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
-        <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${icon(v.icon, 18)}${v.label}</a>`).join('')}</div>
+        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img data-sign="${esc(thumbOf(p))}" alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
+        <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block addbtn" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${ttile(k, 14)}${v.label}</a>`).join('')}</div>
       </aside></div></div>`;
 }
 
@@ -829,12 +937,17 @@ document.addEventListener('click', async (e) => {
       case 'menu': S.menu = !S.menu; render(); break;
       case 'logout': await logout(); break;
       case 'filter': S.filter = el.dataset.v; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
+      case 'view': S.tab = el.dataset.tab; S.filter = el.dataset.f; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
+      case 'collapse': S.collapsed = !S.collapsed; try { localStorage.setItem('bcs.side', S.collapsed ? '1' : '0'); } catch {} $('.shell')?.classList.toggle('collapsed', S.collapsed); break;
+      case 'goto': location.hash = el.dataset.href; break;
+      case 'cal-today': { const d = new Date(); S.weekStart = mondayOf(d); S.month = { y: d.getFullYear(), m: d.getMonth() }; S.selDate = ymd(d); render(); break; }
+      case 'acal-today': { const d = new Date(); S.adminMonth = { y: d.getFullYear(), m: d.getMonth() }; S.adminDate = ymd(d); render(); break; }
       case 'tab': S.tab = el.dataset.v; render(); break;
       case 'week-prev': S.weekStart = addDays(S.weekStart, -7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
       case 'week-next': S.weekStart = addDays(S.weekStart, 7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
       case 'week-today': S.weekStart = mondayOf(new Date()); S.month = { y: now0.getFullYear(), m: now0.getMonth() }; render(); break;
       case 'cal-prev': case 'cal-next': { const d = new Date(S.month.y, S.month.m + (act === 'cal-next' ? 1 : -1), 1); S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
-      case 'cal-day': { const d = parseYmd(el.dataset.date); S.weekStart = mondayOf(d); S.tab = 'week'; S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); setTimeout(() => $(`#day-${el.dataset.date}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30); break; }
+      case 'cal-day': S.selDate = el.dataset.date; render(); break;
       case 'open': S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
       case 'close': closeOverlay('#/'); break;
       case 'copy': {
@@ -856,6 +969,12 @@ document.addEventListener('click', async (e) => {
       // admin
       case 'new-client': newClientModal(); break;
       case 'new-admin': newAdminModal(); break;
+      case 'admin-name': {
+        const ad = S.admins.find((x) => x.user_id === el.dataset.id);
+        modal({ title: 'Team member name', submit: 'Save', body: `<label class="field"><span>Name</span><input name="name" value="${esc(ad?.name || '')}" placeholder="e.g. Sara Khan" /></label>`,
+          onSubmit: async (v, close) => { await api.update('admins', `user_id=eq.${ad.user_id}`, { name: v.name.trim() || null }); await loadAdminOverview(); close(); render(); toast('Saved'); } });
+        break;
+      }
       case 'admin-reset': {
         const uid_ = el.dataset.id;
         modal({ title: 'Reset admin password', submit: 'Set password', body: `<label class="field"><span>New password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div></label>`,
