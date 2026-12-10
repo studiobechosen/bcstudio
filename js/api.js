@@ -91,6 +91,13 @@ export const rpc = (fn, args) => rest('POST', `rpc/${fn}`, { body: args });
 const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
 const urlCache = new Map();
 
+export function cachedUrl(p) {
+  if (!p) return null;
+  if (p.startsWith('demo:')) return new URL(`assets/demo/${p.slice(5)}`, location.href).href;
+  const c = urlCache.get(p);
+  return c && c.exp > Date.now() ? c.url : null;
+}
+
 export async function signUrls(paths) {
   const now = Date.now();
   // "demo:" paths point at sample files shipped with the site (assets/demo/…); no signing needed

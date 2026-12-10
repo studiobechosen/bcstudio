@@ -1,5 +1,7 @@
 import * as api from './api.js';
 import { icon } from './icons.js';
+import { brand, SOC, socialUrl } from './brand.js';
+import { sceneHtml } from './scene.js';
 import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText } from './util.js';
 
 /* ====================== constants ====================== */
@@ -12,7 +14,6 @@ const CAPS = [
   ['caption_instagram', 'Instagram caption', 'Instagram'],
   ['caption_tiktok', 'TikTok caption', 'TikTok'],
   ['caption_facebook', 'Facebook caption', 'Facebook'],
-  ['caption_linkedin', 'LinkedIn caption', 'LinkedIn'],
   ['caption_pinned', 'Pinned comment', 'Pinned comment'],
   ['hashtags', 'Hashtags', 'Hashtags'],
 ];
@@ -40,7 +41,9 @@ const S = {
   canBack: false,
   collapsed: (() => { try { return localStorage.getItem('bcs.side') === '1'; } catch { return false; } })(),
   selDate: ymd(now0),
+  size: (() => { try { return localStorage.getItem('bcs.size') || 'std'; } catch { return 'std'; } })(),
 };
+document.documentElement.dataset.size = S.size;
 let E = null; // admin editor state
 let renderSeq = 0;
 let lastViewKey = '';
@@ -75,6 +78,7 @@ function route() {
   return { name: 'home', q };
 }
 
+const sg = (path) => { const u = api.cachedUrl(path); return u ? `src="${esc(u)}"` : `data-sign="${esc(path)}"`; };
 const mediaOf = (p) => (p.post_media || []).filter((m) => m.kind !== 'thumb').sort((a, b) => a.position - b.position);
 const thumbOf = (p) => {
   const t = (p.post_media || []).find((m) => m.kind === 'thumb');
@@ -82,7 +86,7 @@ const thumbOf = (p) => {
   const i = mediaOf(p).find((m) => m.kind === 'image');
   return i ? i.path : null;
 };
-const snippet = (p) => (p.caption_instagram || p.caption_tiktok || p.caption_facebook || p.caption_linkedin || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+const snippet = (p) => (p.caption_instagram || p.caption_tiktok || p.caption_facebook || '').replace(/\s+/g, ' ').trim().slice(0, 90);
 
 function status(p) {
   const t = todayStr();
@@ -254,7 +258,7 @@ async function boot() {
 function renderLogin(msg = '') {
   $('#overlay').innerHTML = '';
   document.body.classList.remove('lock');
-  $('#app').innerHTML = `<div class="login">
+  $('#app').innerHTML = `<div class="login">${sceneHtml()}
     <form class="login-card" id="login-form">
       <img class="login-logo" src="assets/logo.png" alt="Be Chosen Studio" />
       <h1>Welcome back</h1>
@@ -290,7 +294,7 @@ async function logout() {
 /* ====================== shell ====================== */
 const initials = (s) => (s || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 const short = (t, n = 14) => { t = (t || '').trim(); return t.length > n ? t.slice(0, n).trimEnd() + '…' : t; };
-const avatar = (path, name, cls = '') => `<span class="avatar ${cls}">${esc(initials(name))}${path ? `<img data-sign="${esc(path)}" alt="" />` : ''}</span>`;
+const avatar = (path, name, cls = '') => `<span class="avatar ${cls}">${esc(initials(name))}${path ? `<img ${sg(path)} alt="" />` : ''}</span>`;
 const adminName = (ad) => ad?.name || (ad?.email || 'Admin').split('@')[0];
 const myAdmin = () => S.admins.find((a) => a.user_id === S.user?.id);
 const photoField = (kind, id, inner) => `<label class="photo" title="Change photo">${inner}<i class="cam">${icon('camera', 13)}</i><input type="file" accept="image/*" data-photo="${kind}:${id}" hidden /></label>`;
@@ -326,7 +330,7 @@ function shell(r) {
   const sub = admin ? 'Team member' : S.user?.email || '';
   const pic = admin ? me?.avatar_path : S.client?.logo_path;
   const titles = { home: 'Content', detail: 'Content', account: 'Account', team: 'Team', admin: 'Clients', 'admin-client': 'Client', 'admin-edit': 'Client' };
-  return `<div class="shell ${S.drawer ? 'drawer-open' : ''} ${S.collapsed ? 'collapsed' : ''}">
+  return `<div class="shell ${S.drawer ? 'drawer-open' : ''} ${S.collapsed ? 'collapsed' : ''}" data-role="${S.role}">
     <aside class="side">
       <div class="side-top"><a href="${admin ? '#/admin' : '#/'}" class="brand"><img src="assets/logo.png" alt="Be Chosen Studio" /></a>
         <button class="icon-btn sm side-toggle" data-act="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">${icon('panel-left', 18)}</button>
@@ -340,12 +344,13 @@ function shell(r) {
     </aside>
     <div class="scrim" data-act="drawer"></div>
     <div class="content">
-      <header class="topbar"><button class="icon-btn" data-act="drawer" aria-label="Open menu">${icon('menu', 21)}</button><span class="topbar-title">${titles[r.name] || ''}</span>${avatar(pic, name, 'sm')}</header>
+      <header class="topbar"><button class="icon-btn" data-act="drawer" aria-label="Open menu">${icon('menu', 22)}</button><a class="topbar-brand" href="${admin ? '#/admin' : '#/'}" aria-label="Home"><img src="assets/logo.png" alt="Be Chosen Studio" /></a><a class="topbar-av" href="#/account" aria-label="Your profile">${avatar(pic, name, 'md')}</a></header>
       <main id="main"></main>
     </div>
   </div>`;
 }
 
+let lastMain = '';
 async function render() {
   const seq = ++renderSeq;
   if (!api.getSession() || !S.role) return renderLogin();
@@ -361,26 +366,74 @@ async function render() {
     if (!S.adminPosts[r.cid]) { try { await loadAdminPosts(r.cid); } catch (e) { toast(e.message, 'err'); } if (seq !== renderSeq) return; }
   }
 
-  $('#app').innerHTML = shell(r);
+  // Update the page in place (only the parts that changed) so nothing flashes
+  const html = shell(r);
+  let sh = $('.shell');
+  if (!sh || sh.dataset.role !== S.role) { $('#app').innerHTML = html; lastMain = ''; }
+  else {
+    const tmp = document.createElement('div'); tmp.innerHTML = html;
+    const ns = tmp.firstElementChild;
+    sh.className = ns.className;
+    for (const sel of ['.side', '.topbar']) { const a = $(sel, sh), b = $(sel, ns); if (a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML; }
+  }
   const main = $('#main');
   const viewKey = r.name === 'detail' || r.name === 'admin-edit' ? lastViewKey || 'x' : r.name + (r.cid || '');
-  const keep = viewKey === lastViewKey ? scrollY : 0;
+  const changedView = viewKey !== lastViewKey;
 
-  if (r.name === 'home' || r.name === 'detail') main.innerHTML = viewHome();
-  else if (r.name === 'account') main.innerHTML = viewAccount();
-  else if (r.name === 'admin') main.innerHTML = viewAdminClients();
-  else if (r.name === 'team') main.innerHTML = viewTeam();
-  else if (r.name === 'admin-client' || r.name === 'admin-edit') main.innerHTML = viewAdminClient(r.cid);
+  let mhtml;
+  if (r.name === 'home' || r.name === 'detail') mhtml = viewHome();
+  else if (r.name === 'account') mhtml = viewAccount();
+  else if (r.name === 'admin') mhtml = viewAdminClients();
+  else if (r.name === 'team') mhtml = viewTeam();
+  else if (r.name === 'admin-client' || r.name === 'admin-edit') mhtml = viewAdminClient(r.cid);
+  if (mhtml !== lastMain) {
+    const keep = changedView ? 0 : scrollY;
+    main.innerHTML = mhtml; lastMain = mhtml;
+    scrollTo(0, keep);
+  } else if (changedView) scrollTo(0, 0);
   if (r.name !== 'detail' && r.name !== 'admin-edit') lastViewKey = viewKey;
-  scrollTo(0, keep);
 
-  // overlays
+  // overlays: only replace when the item changes; patch the action area for status updates
   const ov = $('#overlay');
-  if (r.name === 'detail') { ov.innerHTML = viewDetail(r.pid); }
-  else if (r.name === 'admin-edit') { ov.innerHTML = viewEditor(r); }
-  else { ov.innerHTML = ''; if (r.name !== 'admin-edit') E = null; }
-  document.body.classList.toggle('lock', !!ov.innerHTML);
+  const ovKey = r.name === 'detail' ? 'd:' + r.pid : r.name === 'admin-edit' ? 'e:' + r.cid + '/' + r.pid : '';
+  if (!ovKey) { ov.innerHTML = ''; ov.dataset.k = ''; if (r.name !== 'admin-edit') E = null; }
+  else if (ov.dataset.k !== ovKey || !ov.firstElementChild) {
+    const wasEmpty = !ov.firstElementChild;
+    ov.innerHTML = r.name === 'detail' ? viewDetail(r.pid) : viewEditor(r);
+    ov.dataset.k = ovKey;
+    if (wasEmpty) ov.firstElementChild?.classList.add('enter');
+  } else if (r.name === 'detail') {
+    const tmp = document.createElement('div'); tmp.innerHTML = viewDetail(r.pid);
+    for (const sel of ['.sheet-bar', '.d-actions']) { const a = $(sel, ov), b = $(sel, tmp); if (a && b && a.innerHTML !== b.innerHTML) a.innerHTML = b.innerHTML; }
+  }
+  document.body.classList.toggle('lock', !!ov.firstElementChild);
   hydrate();
+  if (S.celebrate && r.name === 'detail') { const b = $('.d-actions .btn.done', ov); if (b) celebrate(b); S.celebrate = null; }
+}
+
+/* ---------- confetti ---------- */
+function celebrate(btn) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const rc = btn.getBoundingClientRect(), cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
+  const layer = document.createElement('div'); layer.className = 'confetti';
+  const colors = ['#054f4b', '#2f9e78', '#f4b942', '#c43d78', '#2a68c8', '#ff7a59', '#7a5cff'];
+  const ring = document.createElement('i'); ring.className = 'c-ring'; ring.style.cssText = `left:${cx}px;top:${cy}px`; layer.appendChild(ring);
+  const pop = document.createElement('i'); pop.className = 'c-pop'; pop.style.cssText = `left:${cx}px;top:${rc.top - 6}px`; pop.innerHTML = icon('party-popper', 30); layer.appendChild(pop);
+  for (let i = 0; i < 46; i++) {
+    const el = document.createElement('i'); el.className = 'c-bit';
+    const w = 6 + Math.random() * 7, round = Math.random() > .55;
+    el.style.cssText = `left:${cx}px;top:${cy}px;width:${w}px;height:${round ? w : w * 0.45}px;background:${colors[i % colors.length]};border-radius:${round ? '50%' : '2px'}`;
+    layer.appendChild(el);
+    const ang = Math.random() * Math.PI * 2, dist = 70 + Math.random() * 170;
+    const dx = Math.cos(ang) * dist, dy = Math.sin(ang) * dist * 0.7 - 70;
+    el.animate([
+      { transform: 'translate(-50%,-50%) scale(.3) rotate(0)', opacity: 1 },
+      { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(1) rotate(${Math.random() * 540}deg)`, opacity: 1, offset: .55 },
+      { transform: `translate(calc(-50% + ${dx * 1.15}px), calc(-50% + ${dy + 150}px)) scale(.9) rotate(${Math.random() * 900}deg)`, opacity: 0 },
+    ], { duration: 1200 + Math.random() * 700, easing: 'cubic-bezier(.15,.7,.3,1)', fill: 'forwards' });
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => layer.remove(), 2100);
 }
 
 /* ====================== client: home ====================== */
@@ -417,7 +470,7 @@ function statsRow(posts, y, m) {
 function postCard(p) {
   const tp = thumbOf(p);
   return `<button class="pcard" data-act="open" data-id="${p.id}">
-    <div class="thumb t-${p.type}">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 24)}<span class="thumb-badge">${ttile(p.type, 12)}</span></div>
+    <div class="thumb t-${p.type}">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 24)}<span class="thumb-badge">${ttile(p.type, 12)}</span></div>
     <div class="pinfo"><div class="pmeta">${typeChip(p.type)}${statusPill(p)}</div>
       <div class="ptitle">${esc(short(p.title || TYPES[p.type].label, 30))}</div>
       ${snippet(p) ? `<div class="psnip">${esc(snippet(p))}</div>` : ''}</div>
@@ -427,7 +480,7 @@ function postCard(p) {
 function boardCard(p) {
   const tp = thumbOf(p), s = status(p);
   return `<button class="bcard t-${p.type}" data-act="open" data-id="${p.id}">
-    <div class="bthumb">${tp ? `<img data-sign="${esc(tp)}" alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 22)}<span class="bt-tile">${ttile(p.type, 12)}</span>${p.status === 'posted' ? `<span class="okb">${icon('check', 12)}</span>` : ''}</div>
+    <div class="bthumb">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 22)}<span class="bt-tile">${ttile(p.type, 12)}</span>${p.status === 'posted' ? `<span class="okb">${icon('check', 12)}</span>` : ''}</div>
     <div class="bt">${esc(short(p.title || TYPES[p.type].label, 16))}</div>
     <div class="bs ${s.key}">${s.label}</div></button>`;
 }
@@ -488,45 +541,54 @@ function viewHome() {
 }
 
 /* ====================== client: detail ====================== */
+const plat = (k) => SOC.find((s) => s[2] === k);
 function captionRows(p) {
   const rows = CAPS.filter(([k]) => (p[k] || '').trim());
   if (!rows.length) return '<p class="muted">No captions were added for this one.</p>';
-  return rows.map(([k, label]) => `<div class="cap">
-    <div class="cap-head"><span>${icon(k === 'hashtags' ? 'hash' : k === 'caption_pinned' ? 'pin' : 'message-square', 15)}${label}</span>
-      <button class="btn sm" data-act="copy" data-k="${k}" data-label="${esc(label)}">${icon('copy', 15)}Copy</button></div>
-    <div class="cap-text">${esc(p[k])}</div></div>`).join('');
+  return rows.map(([k, label]) => {
+    const pl = plat(k);
+    const head = pl ? `<span class="cap-title">${brand(pl[0], 26)}<b>${pl[1]}</b></span>` : `<span class="cap-title"><i class="cap-ic">${icon(k === 'hashtags' ? 'hash' : 'pin', 16)}</i><b>${label}</b></span>`;
+    const open = pl ? `<a class="btn sm open-plat" href="${esc(socialUrl(pl[0], S.client?.[pl[3]]))}" target="_blank" rel="noopener noreferrer" data-plat="${pl[0]}">${icon('external-link', 15)}Open ${pl[1]}</a>` : '';
+    return `<div class="cap">
+      <div class="cap-head">${head}<button class="btn sm cp" data-act="copy" data-k="${k}" data-label="${esc(label)}">${icon('copy', 15)}Copy</button></div>
+      <div class="cap-text">${esc(p[k])}</div>${open}</div>`;
+  }).join('');
+}
+
+function actionsHtml(p, media) {
+  const canShare = !!navigator.canShare;
+  const dlLabel = p.type === 'carousel' && media.length > 1 ? 'Download all' : 'Download';
+  return `<div class="d-actions"><div class="actions">
+    <button class="btn primary lg" data-act="download" ${media.length ? '' : 'disabled'}>${icon('download', 19)}${dlLabel}</button>
+    ${p.status === 'posted'
+      ? `<button class="btn lg done ${S.celebrate === p.id ? 'popin' : ''}" data-act="unpost" title="Tap to undo">${icon('circle-check', 19)}Posted</button>`
+      : `<button class="btn lg ${S.justDownloaded === p.id ? 'accent' : ''}" data-act="mark">${icon('check', 19)}Mark as posted</button>`}
+    ${canShare && media.length ? `<button class="btn lg ghost" data-act="share">${icon('share-2', 19)}Share</button>` : ''}
+  </div>${p.status === 'posted' ? `<p class="well">${icon('party-popper', 16)}Well done! This one is out in the world.</p>` : ''}</div>`;
 }
 
 function viewDetail(pid) {
   const p = S.posts.find((x) => x.id === pid);
   if (!p) return `<div class="sheet"><div class="sheet-card"><div class="sheet-bar"><button class="icon-btn" data-act="close">${icon('x')}</button></div><div class="empty"><h3>We couldn’t find that item</h3></div></div></div>`;
   const media = mediaOf(p);
-  const canShare = !!navigator.canShare;
   let viewer = '';
   if (p.type === 'reel') {
     const m = media.find((x) => x.kind === 'video');
-    viewer = m ? `<div class="viewer reel"><video controls playsinline preload="metadata" data-sign="${esc(m.path)}" ${thumbOf(p) ? `data-poster-sign="${esc(thumbOf(p))}"` : ''}></video></div>` : '<div class="viewer reel none">Video not uploaded yet</div>';
+    viewer = m ? `<div class="viewer reel"><video controls playsinline preload="metadata" ${sg(m.path)} ${thumbOf(p) ? `data-poster-sign="${esc(thumbOf(p))}"` : ''}></video></div>` : '<div class="viewer reel none">Video not uploaded yet</div>';
   } else if (p.type === 'post') {
     const m = media[0];
-    viewer = m ? `<div class="viewer"><img data-sign="${esc(m.path)}" alt="" /></div>` : '<div class="viewer none">Image not uploaded yet</div>';
+    viewer = m ? `<div class="viewer"><img ${sg(m.path)} alt="" /></div>` : '<div class="viewer none">Image not uploaded yet</div>';
   } else {
-    viewer = media.length ? `<div class="viewer car"><div class="slider" id="slider">${media.map((m, i) => `<div class="slide"><img data-sign="${esc(m.path)}" alt="Slide ${i + 1}" /><button class="slide-dl" data-act="dl-one" data-i="${i}" aria-label="Download slide ${i + 1}">${icon('download', 16)}</button></div>`).join('')}</div><div class="car-count" id="car-count">1 / ${media.length}</div></div>` : '<div class="viewer none">Images not uploaded yet</div>';
+    viewer = media.length ? `<div class="slides-wrap"><div class="slides-head"><b>${media.length} images</b><span class="muted">Swipe to see them all</span></div><div class="slides" id="slider">${media.map((m, i) => `<figure class="slide"><div class="slide-img"><img ${sg(m.path)} alt="Slide ${i + 1}" /><span class="sn">${i + 1}</span></div><button class="btn sm block" data-act="dl-one" data-i="${i}">${icon('download', 15)}Download image ${i + 1}</button></figure>`).join('')}</div><div class="car-count" id="car-count">1 / ${media.length}</div></div>` : '<div class="viewer none">Images not uploaded yet</div>';
   }
-  const dlLabel = p.type === 'carousel' && media.length > 1 ? 'Download all' : 'Download';
-  return `<div class="sheet" data-pid="${p.id}"><div class="sheet-card detail">
-    <div class="sheet-bar"><button class="icon-btn" data-act="close" aria-label="Close">${icon('chevron-left', 22)}</button><span class="sheet-title">${typeChip(p.type)}<span>${longDate(p.scheduled_date)}</span></span><span>${statusPill(p)}</span></div>
+  return `<div class="sheet" data-pid="${p.id}" data-ov="d:${p.id}"><div class="sheet-card detail">
+    <div class="sheet-bar"><button class="icon-btn" data-act="close" aria-label="Back">${icon('chevron-left', 22)}</button><span class="sheet-title">${typeChip(p.type)}<span>${longDate(p.scheduled_date)}</span></span><span>${statusPill(p)}</span></div>
     <div class="sheet-body">
       <div class="d-media">${viewer}</div>
       <div class="d-info">
         <h2>${esc(p.title || TYPES[p.type].label)}</h2>
-        <div class="actions">
-          <button class="btn primary" data-act="download" ${media.length ? '' : 'disabled'}>${icon('download', 18)}${dlLabel}</button>
-          ${canShare && media.length ? `<button class="btn" data-act="share">${icon('share-2', 18)}Share</button>` : ''}
-          ${p.status === 'posted'
-            ? `<button class="btn done" data-act="unpost">${icon('circle-check', 18)}Posted</button>`
-            : `<button class="btn ${S.justDownloaded === p.id ? 'accent' : ''}" data-act="mark">${icon('check', 18)}Mark as posted</button>`}
-        </div>
-        ${p.notes ? `<div class="note">${icon('info', 16)}<p>${esc(p.notes)}</p></div>` : ''}
+        ${actionsHtml(p, media)}
+        ${p.notes ? `<div class="note">${icon('info', 17)}<p>${esc(p.notes)}</p></div>` : ''}
         <h3 class="h-sec">Captions</h3>
         <div class="caps">${captionRows(p)}</div>
       </div></div></div></div>`;
@@ -573,8 +635,8 @@ async function setPosted(p, posted) {
   await api.rpc('set_post_status', { p_post_id: p.id, p_posted: posted });
   p.status = posted ? 'posted' : 'scheduled';
   p.posted_at = posted ? new Date().toISOString() : null;
-  toast(posted ? 'Marked as posted. Nice work!' : 'Moved back to scheduled');
-  S.justDownloaded = null;
+  toast(posted ? 'Marked as posted. Well done!' : 'Moved back to scheduled');
+  S.justDownloaded = null; S.celebrate = posted ? p.id : null;
   render();
 }
 
@@ -592,13 +654,19 @@ async function uploadPhoto(file, folder) {
   return path;
 }
 
+const socialInputs = (c) => SOC.map(([k, label, , col]) => `<label class="field soc"><span class="lbl">${brand(k, 22)}${label}</span><input name="${col}" value="${esc(c?.[col] || '')}" placeholder="${k === 'instagram' ? 'instagram.com/yourbusiness or @yourbusiness' : k === 'tiktok' ? 'tiktok.com/@yourbusiness or @yourbusiness' : 'facebook.com/yourbusiness'}" autocapitalize="none" autocomplete="off" /></label>`).join('');
+const sizeToggle = () => `<section class="card pad"><h3>Text size</h3><p class="muted">Make everything easier to read.</p><div class="seg wide"><button type="button" class="${S.size !== 'large' ? 'on' : ''}" data-act="size" data-v="std">Standard</button><button type="button" class="${S.size === 'large' ? 'on' : ''}" data-act="size" data-v="large"><span style="font-size:1.15em">Large</span></button></div></section>`;
+
 function viewAccount() {
   const admin = S.role === 'admin';
   const me = myAdmin();
   const head = admin
-    ? `<div class="chead">${photoField('admin', S.user.id, avatar(me?.avatar_path, adminName(me), 'xl'))}<div><h1>${esc(adminName(me))}</h1><p class="muted">${esc(S.user?.email || '')}</p></div></div>`
-    : `<div class="chead">${avatar(S.client?.logo_path, S.client?.business_name, 'xl')}<div><h1>${esc(S.client?.business_name || 'Account')}</h1><p class="muted">${esc(S.user?.email || '')}</p></div></div>`;
+    ? `<div class="chead">${photoField('admin', S.user.id, avatar(me?.avatar_path, adminName(me), 'xl'))}<div><h1>${esc(adminName(me))}</h1><p class="muted">${esc(S.user?.email || '')}</p><button class="linkbtn" onclick="this.closest('.chead').querySelector('input[type=file]').click()">Change photo</button></div></div>`
+    : `<div class="chead">${photoField('me', S.client?.id, avatar(S.client?.logo_path, S.client?.business_name, 'xl'))}<div><h1>${esc(S.client?.business_name || 'Account')}</h1><p class="muted">${esc(S.user?.email || '')}</p><button class="linkbtn" onclick="this.closest('.chead').querySelector('input[type=file]').click()">Change picture</button></div></div>`;
   return `<div class="page narrow">${head}
+    ${admin ? '' : `<section class="card pad"><h3>Your social accounts</h3><p class="muted">Add your links so every post can take you straight to the right app.</p>
+      <form id="socials" class="stack">${socialInputs(S.client)}<p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save links</button></div></form></section>`}
+    ${sizeToggle()}
     <section class="card pad"><h3>${admin ? 'Profile and login' : 'Change password'}</h3>
     <form id="acct" class="stack">
       ${admin ? `<label class="field"><span>Name</span><input name="name" value="${esc(me?.name || '')}" placeholder="Your name" /></label><label class="field"><span>Email</span><input name="email" type="email" value="${esc(S.user?.email || '')}" required /></label>` : ''}
@@ -606,6 +674,19 @@ function viewAccount() {
       <p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save changes</button></div></form></section>
     <section class="card pad"><h3>Sign out</h3><p class="muted">You’ll need your email and password to sign back in.</p><button class="btn" data-act="logout">${icon('log-out', 17)}Sign out</button></section></div>`;
 }
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'socials') return;
+  e.preventDefault();
+  const f = e.target, err = $('.form-err', f), btn = $('button[type=submit]', f);
+  btn.disabled = true; err.hidden = true;
+  try {
+    const v = Object.fromEntries(new FormData(f));
+    await api.rpc('set_my_socials', { p_instagram: v.instagram_url || '', p_tiktok: v.tiktok_url || '', p_facebook: v.facebook_url || '' });
+    SOC.forEach(([, , , col]) => (S.client[col] = (v[col] || '').trim() || null));
+    toast('Links saved');
+  } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  btn.disabled = false;
+});
 document.addEventListener('submit', async (e) => {
   if (e.target.id !== 'acct') return;
   e.preventDefault();
@@ -636,6 +717,14 @@ document.addEventListener('change', async (e) => {
   if (!file.type.startsWith('image/')) return toast('Please choose an image', 'err');
   try {
     toast('Uploading photo…');
+    if (kind === 'me') {
+      const old = S.client?.logo_path;
+      const path = await uploadPhoto(file, id);
+      await api.rpc('set_my_logo', { p_path: path });
+      S.client.logo_path = path;
+      if (old) api.removeFiles([old]).catch(() => {});
+      render(); toast('Picture updated'); return;
+    }
     if (kind === 'admin') {
       const old = S.admins.find((a) => a.user_id === id)?.avatar_path;
       const path = await uploadPhoto(file, `avatars/${id}`);
@@ -733,7 +822,7 @@ function viewAdminClient(cid) {
   const bd = new Date(y, m, y === now0.getFullYear() && m === now0.getMonth() ? now0.getDate() : 1);
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
-    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p></div></div>
+    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
       <div class="row gap"><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
@@ -742,7 +831,7 @@ function viewAdminClient(cid) {
         ${monthGrid({ y, m, posts, selDate: S.adminDate, act: 'acal', chip: (p) => evChip(p, `data-act="goto" data-href="#/admin/${cid}/edit/${p.id}"`) })}${legend()}
       </section>
       <aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
-        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img data-sign="${esc(thumbOf(p))}" alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
+        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img ${sg(thumbOf(p))} alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
         <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block addbtn" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${ttile(k, 14)}${v.label}</a>`).join('')}</div>
       </aside></div></div>`;
 }
@@ -774,7 +863,7 @@ function viewEditor(r) {
   const single = E.type !== 'carousel';
   const full = single && E.media.length >= 1;
   const mediaHtml = E.media.map((m, i) => `<div class="mitem">
-      <div class="mprev">${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}" muted playsinline></video>` : icon('video', 22)) : `<img ${m.preview ? `src="${m.preview}"` : `data-sign="${esc(m.path)}"`} alt="" />`}</div>
+      <div class="mprev">${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}" muted playsinline></video>` : icon('video', 22)) : `<img ${m.preview ? `src="${m.preview}"` : `${sg(m.path)}`} alt="" />`}</div>
       <div class="mmeta"><b>${m.file ? esc(m.file.name) : esc(m.path.split('/').pop())}</b><small>${m.file ? fmtBytes(m.file.size) : 'Uploaded'} · ${E.type === 'carousel' ? `Slide ${i + 1}` : m.kind}</small></div>
       <div class="mact">${E.type === 'carousel' ? `<button type="button" class="icon-btn sm" data-act="m-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('arrow-up', 16)}</button><button type="button" class="icon-btn sm" data-act="m-down" data-i="${i}" ${i === E.media.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('arrow-down', 16)}</button>` : ''}<button type="button" class="icon-btn sm" data-act="m-del" data-i="${i}" aria-label="Remove">${icon('trash-2', 16)}</button></div></div>`).join('');
   return `<div class="sheet"><div class="sheet-card editor">
@@ -789,7 +878,7 @@ function viewEditor(r) {
           <input type="file" id="files" accept="${accept}" ${single ? '' : 'multiple'} hidden /></label>`}
       </div>
       <h3 class="h-sec">Captions</h3>
-      ${CAPS.map(([k, label]) => `<label class="field"><span>${label}</span><textarea data-f="${k}" rows="${k === 'hashtags' || k === 'caption_pinned' ? 2 : 4}">${esc(E[k])}</textarea></label>`).join('')}
+      ${CAPS.map(([k, label]) => `<label class="field"><span class="lbl">${plat(k) ? brand(plat(k)[0], 20) : ''}${label}</span><textarea data-f="${k}" rows="${k === 'hashtags' || k === 'caption_pinned' ? 2 : 4}">${esc(E[k])}</textarea></label>`).join('')}
       <label class="field"><span>Note for the client <small>(e.g. best time to post)</small></span><textarea data-f="notes" rows="2">${esc(E.notes)}</textarea></label>
       <p class="form-err" id="ed-err" hidden></p>
       ${E.prog ? `<div class="upl"><div class="bar"><i style="width:${E.prog.pct}%"></i></div><small>${esc(E.prog.text)}</small></div>` : ''}
@@ -924,6 +1013,17 @@ async function deletePost(pid, cid) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function openDaySheet(date, items) {
+  $('.dsheet-wrap')?.remove();
+  const el = document.createElement('div');
+  el.className = 'dsheet-wrap';
+  el.innerHTML = `<div class="dscrim" data-act="close-day"></div><div class="dsheet" role="dialog" aria-label="${longDate(date)}"><div class="dgrab"></div>
+    <div class="dhead"><div><h3>${longDate(date)}</h3><p class="muted">${items.length} ${items.length === 1 ? 'item' : 'items'} to post</p></div><button class="icon-btn" data-act="close-day" aria-label="Close">${icon('x', 20)}</button></div>
+    <div class="dlist">${items.map(postCard).join('')}</div></div>`;
+  document.body.appendChild(el);
+  hydrate(el);
+}
+
 /* ====================== events ====================== */
 const closeOverlay = (fallback) => { if (S.canBack) { S.canBack = false; history.back(); } else location.hash = fallback; };
 
@@ -938,6 +1038,7 @@ document.addEventListener('click', async (e) => {
       case 'logout': await logout(); break;
       case 'filter': S.filter = el.dataset.v; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
       case 'view': S.tab = el.dataset.tab; S.filter = el.dataset.f; S.drawer = false; if (r.name === 'home') { e.preventDefault(); render(); } break;
+      case 'size': S.size = el.dataset.v; try { localStorage.setItem('bcs.size', S.size); } catch {} document.documentElement.dataset.size = S.size; render(); break;
       case 'collapse': S.collapsed = !S.collapsed; try { localStorage.setItem('bcs.side', S.collapsed ? '1' : '0'); } catch {} $('.shell')?.classList.toggle('collapsed', S.collapsed); break;
       case 'goto': location.hash = el.dataset.href; break;
       case 'cal-today': { const d = new Date(); S.weekStart = mondayOf(d); S.month = { y: d.getFullYear(), m: d.getMonth() }; S.selDate = ymd(d); render(); break; }
@@ -947,8 +1048,13 @@ document.addEventListener('click', async (e) => {
       case 'week-next': S.weekStart = addDays(S.weekStart, 7); S.month = { y: S.weekStart.getFullYear(), m: addDays(S.weekStart, 3).getMonth() }; render(); break;
       case 'week-today': S.weekStart = mondayOf(new Date()); S.month = { y: now0.getFullYear(), m: now0.getMonth() }; render(); break;
       case 'cal-prev': case 'cal-next': { const d = new Date(S.month.y, S.month.m + (act === 'cal-next' ? 1 : -1), 1); S.month = { y: d.getFullYear(), m: d.getMonth() }; render(); break; }
-      case 'cal-day': S.selDate = el.dataset.date; render(); break;
-      case 'open': S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
+      case 'cal-day': {
+        S.selDate = el.dataset.date; render();
+        if (matchMedia('(max-width: 700px)').matches) { const items = S.posts.filter((p) => p.scheduled_date === S.selDate && (S.filter === 'all' || p.type === S.filter)); if (items.length) openDaySheet(S.selDate, items); }
+        break;
+      }
+      case 'close-day': $('.dsheet-wrap')?.remove(); break;
+      case 'open': $('.dsheet-wrap')?.remove(); S.canBack = true; location.hash = `#/p/${el.dataset.id}`; break;
       case 'close': closeOverlay('#/'); break;
       case 'copy': {
         const p = S.posts.find((x) => x.id === r.pid);
@@ -998,8 +1104,12 @@ document.addEventListener('click', async (e) => {
       }
       case 'rename': {
         const c = S.clients.find((x) => x.id === r.cid);
-        modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label>`,
-          onSubmit: async (v, close) => { await api.adminApi('update_client', { client_id: c.id, ...v }); await loadAdminOverview(); close(); toast('Saved'); render(); } });
+        modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label><h4 class="mh">Social accounts</h4>${socialInputs(c)}`,
+          onSubmit: async (v, close) => {
+            await api.adminApi('update_client', { client_id: c.id, business_name: v.business_name, email: v.email });
+            const soc = {}; SOC.forEach(([, , , col]) => (soc[col] = (v[col] || '').trim() || null));
+            await api.update('clients', `id=eq.${c.id}`, soc);
+            await loadAdminOverview(); close(); toast('Saved'); render(); } });
         break;
       }
       case 'del-client': {
@@ -1029,12 +1139,13 @@ document.addEventListener('submit', (e) => { if (e.target.id === 'editor') { e.p
 }));
 document.addEventListener('scroll', (e) => {
   if (e.target.id !== 'slider') return;
-  const s = e.target, i = Math.round(s.scrollLeft / s.clientWidth);
-  const c = $('#car-count'); if (c) c.textContent = `${i + 1} / ${s.children.length}`;
+  const s = e.target, i = Math.round(s.scrollLeft / ((s.children[0]?.offsetWidth || s.clientWidth) + 10));
+  const c = $('#car-count'); if (c) c.textContent = `${Math.min(i + 1, s.children.length)} / ${s.children.length}`;
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const m = $('.modal-wrap'); if (m) return m.remove();
+  const ds = $('.dsheet-wrap'); if (ds) return ds.remove();
   const r = route();
   if (r.name === 'detail') closeOverlay('#/');
   if (r.name === 'admin-edit' && !E?.saving) closeOverlay(`#/admin/${r.cid}`);
