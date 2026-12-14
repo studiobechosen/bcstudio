@@ -745,15 +745,11 @@ function credPanel(c) {
   </aside>`;
 }
 
-// Same rules as the database: what a customer can open today (UK date)
+// Same rule as the database: what a customer can see
 function splitForCustomer(all) {
-  const t = todayStr(), lim = ymd(addDays(parseYmd(t), 2)), wk = ymd(addDays(parseYmd(t), 7));
-  const overdue = all.some((p) => p.status !== 'posted' && p.scheduled_date < t);
-  const open = (p) => p.status === 'posted' || p.scheduled_date <= t || (p.scheduled_date <= lim && !overdue);
-  return {
-    visible: all.filter(open),
-    locked: all.filter((p) => !open(p) && p.status !== 'posted' && p.scheduled_date <= wk).map((p) => ({ id: p.id, type: p.type, scheduled_date: p.scheduled_date, post_time: p.post_time, reason: overdue ? 'overdue' : 'window' })),
-  };
+  // customer sees everything up to the end of this UK week; later weeks stay hidden
+  const wkEnd = ymd(addDays(mondayOf(lnow()), 6));
+  return { visible: all.filter((p) => p.status === 'posted' || p.scheduled_date <= wkEnd), locked: [] };
 }
 async function enterPreview(cid) {
   const c = S.clients.find((x) => x.id === cid); if (!c) return;
