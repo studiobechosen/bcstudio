@@ -230,6 +230,8 @@ async function loadIdentity() {
   if (c.length) {
     S.role = 'client';
     S.client = c[0];
+    // comfort settings are saved on the account, so the age question is asked once, on any device
+    if (S.client.pref_size) setPrefs({ age: S.client.pref_age ? +S.client.pref_age : undefined, size: S.client.pref_size }, false);
     const pf = getPrefs(); if (pf?.size) applySize(pf.size);
     await loadClientPosts();
   } else S.role = 'none';
@@ -237,6 +239,7 @@ async function loadIdentity() {
 const POST_SELECT = 'select=*,post_media(id,kind,path,position)';
 async function loadClientPosts() {
   S.posts = await api.select(`posts?${POST_SELECT}&order=scheduled_date.asc,created_at.asc`);
+  try { S.locked = await api.rpc('my_locked_preview', {}); } catch { S.locked = []; }
 }
 async function loadAdminOverview() {
   const [c, p, ad] = await Promise.all([
@@ -523,9 +526,27 @@ function statsRow(posts, y, m) {
   </div>`;
 }
 
+const LOCK_MSG = {
+  overdue: ['Post your current content first', 'You still have content waiting to be posted. Post that first, and your next content will appear here straight away.'],
+  window: ['Coming up next', 'Post your current content first. Once it’s posted, your next content will appear here. We only show a few days at a time to keep you on track.'],
+};
+const lockPh = (t) => `<span class="lk-ph t-${t}">${icon('lock', 18)}</span>`;
+function lockedCard(l) {
+  return `<button class="pcard locked" data-act="locked" data-reason="${l.reason}">
+    <div class="thumb t-${l.type}">${lockPh(l.type)}</div>
+    <div class="pinfo"><div class="pmeta">${typeChip(l.type)}<span class="pill lockpill">${icon('lock', 12)}Locked</span></div>
+      <div class="ptitle blur">Your next content</div>
+      <div class="ptime">${icon('clock', 12)}${fmtTime(l.post_time)}</div></div>
+    ${icon('chevron-right', 16, 'chev')}</button>`;
+}
+function lockedBoard(l) {
+  return `<button class="bcard locked t-${l.type}" data-act="locked" data-reason="${l.reason}">
+    <div class="bthumb">${lockPh(l.type)}</div><div class="bt blur">Next content</div><div class="bs">${fmtTime(l.post_time)} · Locked</div></button>`;
+}
+
 function postCard(p) {
   const tp = thumbOf(p);
-  return `<button class="pcard" data-act="open" data-id="${p.id}">
+  return `<button class="pcard ${p.scheduled_date === todayStr() ? 'is-today' : ''}" data-act="open" data-id="${p.id}">
     <div class="thumb t-${p.type}">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 24)}<span class="thumb-badge">${ttile(p.type, 12)}</span></div>
     <div class="pinfo"><div class="pmeta">${typeChip(p.type)}${statusPill(p)}</div>
       <div class="ptitle">${esc(short(p.title || TYPES[p.type].label, 30))}</div>
@@ -536,7 +557,7 @@ function postCard(p) {
 
 function boardCard(p) {
   const tp = thumbOf(p), s = status(p);
-  return `<button class="bcard t-${p.type}" data-act="open" data-id="${p.id}">
+  return `<button class="bcard t-${p.type} ${p.scheduled_date === todayStr() ? 'is-today' : ''}" data-act="open" data-id="${p.id}">
     <div class="bthumb">${tp ? `<img ${sg(tp)} alt="" loading="lazy" />` : icon(TYPES[p.type].icon, 22)}<span class="bt-tile">${ttile(p.type, 12)}</span>${p.status === 'posted' ? `<span class="okb">${icon('check', 12)}</span>` : ''}</div>
     <div class="bt">${esc(short(p.title || TYPES[p.type].label, 16))}</div>
     <div class="bs ${s.key}">${fmtTime(p.post_time)} · ${s.label}</div></button>`;
@@ -566,6 +587,8 @@ function viewHome() {
   const wide = wideMQ.matches, ws = S.weekStart, t = todayStr();
   const thisWk = ymd(mondayOf(lnow())) === ymd(ws);
   const list = S.posts.filter((p) => S.filter === 'all' || p.type === S.filter);
+  // locked previews only inside the real current week (never in other weeks or the month grid)
+  const lockedAt = (k) => (thisWk && S.tab === 'week' ? (S.locked || []).filter((l) => l.scheduled_date === k && (S.filter === 'all' || l.type === S.filter)) : []);
   const counts = { all: S.posts.length };
   Object.keys(TYPES).forEach((k) => (counts[k] = S.posts.filter((p) => p.type === k).length));
   const chips = `<div class="chips-row">${[['all', 'All', 'sparkles'], ...Object.entries(TYPES).map(([k, v]) => [k, v.plural, v.icon])].map(([k, l, ic]) => `<button class="fchip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${icon(ic, 14)}${l}<em>${counts[k]}</em></button>`).join('')}</div>`;
@@ -575,14 +598,14 @@ function viewHome() {
     head = calTool({ badgeDate: thisWk ? lnow() : ws, title: thisWk ? 'This week' : weekRange(ws), sub: thisWk ? weekRange(ws) : `Week of ${ws.getDate()} ${MONTHS[ws.getMonth()]}`, act: 'week' });
     if (wide) {
       body = `<div class="board">${days.map((d) => {
-        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
-        return `<div class="bcol ${k === t ? 'today' : ''}"><div class="bhead"><span>${DOW[(d.getDay() + 6) % 7]}</span><b class="dn">${d.getDate()}</b></div><div class="bbody">${items.map(boardCard).join('') || '<span class="bempty">No content</span>'}</div></div>`;
+        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k), lk = lockedAt(k);
+        return `<div class="bcol ${k === t ? 'today' : ''}"><div class="bhead"><span>${DOW[(d.getDay() + 6) % 7]}</span><b class="dn">${d.getDate()}</b></div><div class="bbody">${items.map(boardCard).join('') + lk.map(lockedBoard).join('') || '<span class="bempty">No content</span>'}</div></div>`;
       }).join('')}</div>`;
     } else {
       const groups = days.map((d) => {
-        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k);
-        if (!items.length) return '';
-        return `<div class="day" id="day-${k}"><div class="day-label"><span class="dow">${DOW[(d.getDay() + 6) % 7]}</span><span class="dnum">${d.getDate()}</span>${k === t ? '<span class="tag">Today</span>' : ''}</div><div class="cards">${items.map(postCard).join('')}</div></div>`;
+        const k = ymd(d), items = list.filter((p) => p.scheduled_date === k), lk = lockedAt(k);
+        if (!items.length && !lk.length) return '';
+        return `<div class="day" id="day-${k}"><div class="day-label"><span class="dow">${DOW[(d.getDay() + 6) % 7]}</span><span class="dnum">${d.getDate()}</span>${k === t ? '<span class="tag">Today</span>' : ''}</div><div class="cards">${items.map(postCard).join('')}${lk.map(lockedCard).join('')}</div></div>`;
       }).join('');
       body = `<div class="wlist">${groups || `<div class="empty">${icon('calendar', 26)}<h3>Nothing scheduled this week</h3><p class="muted">Use the arrows to see another week. New content is added by your Be Chosen Studio team.</p></div>`}</div>`;
     }
@@ -938,7 +961,7 @@ function viewEditor(r) {
   const single = E.type !== 'carousel';
   const full = single && E.media.length >= 1;
   const mediaHtml = E.media.map((m, i) => `<div class="mitem">
-      <div class="mprev">${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}" muted playsinline></video>` : icon('video', 22)) : `<img ${m.preview ? `src="${m.preview}"` : `${sg(m.path)}`} alt="" />`}</div>
+      <div class="mprev ${m.kind === 'video' ? 'vid' : ''}" ${m.kind === 'video' ? `data-act="m-play" data-i="${i}" role="button" tabindex="0" aria-label="Play video" title="Click to preview"` : ''}>${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}#t=0.1" muted playsinline preload="metadata"></video>` : icon('video', 22)) + `<span class="playb">${icon('play', 16)}</span>` : `<img ${m.preview ? `src="${m.preview}"` : `${sg(m.path)}`} alt="" />`}</div>
       <div class="mmeta"><b>${m.file ? esc(m.file.name) : esc(m.path.split('/').pop())}</b><small>${m.file ? fmtBytes(m.file.size) : 'Uploaded'} · ${E.type === 'carousel' ? `Slide ${i + 1}` : m.kind}</small></div>
       <div class="mact">${E.type === 'carousel' ? `<button type="button" class="icon-btn sm" data-act="m-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('arrow-up', 16)}</button><button type="button" class="icon-btn sm" data-act="m-down" data-i="${i}" ${i === E.media.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('arrow-down', 16)}</button>` : ''}<button type="button" class="icon-btn sm" data-act="m-del" data-i="${i}" aria-label="Remove">${icon('trash-2', 16)}</button></div></div>`).join('');
   return `<div class="sheet"><div class="sheet-card editor">
@@ -1094,7 +1117,10 @@ async function deletePost(pid, cid) {
 const sizeForAge = (a) => (a < 30 ? 'small' : a < 40 ? 'medium' : 'large');
 const prefsKey = () => `bcs.prefs.${S.user?.id}`;
 const getPrefs = () => { try { return JSON.parse(localStorage.getItem(prefsKey()) || 'null'); } catch { return null; } };
-const setPrefs = (p) => { try { localStorage.setItem(prefsKey(), JSON.stringify(p)); } catch {} };
+const setPrefs = (p, sync = true) => {
+  try { localStorage.setItem(prefsKey(), JSON.stringify(p)); } catch {}
+  if (sync && S.role === 'client') api.rpc('set_my_prefs', { p_age: p.age == null ? null : String(p.age), p_size: p.size || null }).catch(() => {});
+};
 const applySize = (v) => { S.size = v; document.documentElement.dataset.size = v; try { localStorage.setItem('bcs.size', v); } catch {} };
 const LVL = { small: 'Compact text: more on screen', medium: 'Comfortable text', large: 'Large, bold text that’s easy to read' };
 
@@ -1200,6 +1226,17 @@ document.addEventListener('click', async (e) => {
         triggerDownload(u, `${slug(S.client.business_name)}-${p.scheduled_date}-slide-${+el.dataset.i + 1}.${m.path.split('.').pop()}`); break;
       }
       case 'share': { el.disabled = true; try { await sharePost(S.posts.find((x) => x.id === r.pid)); } catch (ex) { if (ex.name !== 'AbortError') toast(ex.message, 'err'); } finally { el.disabled = false; } break; }
+      case 'locked': { const [h, m] = LOCK_MSG[el.dataset.reason] || LOCK_MSG.window; modal({ title: h, body: `<div class="lockmsg">${icon('lock', 26)}<p>${m}</p></div>`, submit: 'Got it', noCancel: true, onSubmit: async (_, close) => close() }); break; }
+      case 'm-play': {
+        const m = E.media[+el.dataset.i]; if (!m) break;
+        let src = m.preview;
+        if (!src) { try { src = (await api.signUrls([m.path]))[m.path]; } catch (ex) { toast(ex.message, 'err'); break; } }
+        const w = document.createElement('div');
+        w.className = 'vprev-wrap';
+        w.innerHTML = `<div class="vprev"><button class="icon-btn vclose" data-close aria-label="Close">${icon('x', 20)}</button><video src="${src}" controls autoplay playsinline></video></div>`;
+        w.addEventListener('click', (ev) => { if (ev.target === w || ev.target.closest('[data-close]')) { w.querySelector('video').pause(); w.remove(); } });
+        document.body.appendChild(w); break;
+      }
       case 'ask-yes': { const pp = S.posts.find((x) => x.id === el.closest('.askbar').dataset.pid); el.closest('.askbar').remove(); await setPosted(pp, true); break; }
       case 'ask-no': el.closest('.askbar').remove(); break;
       case 'notify': { const on = !(S.client.notify !== false); try { await api.rpc('set_my_notify', { p_on: on }); S.client.notify = on; toast(on ? 'Reminder emails are on' : 'Reminder emails are off'); lastMain = ''; render(); } catch (ex) { toast(ex.message, 'err'); } break; }
@@ -1278,6 +1315,7 @@ document.addEventListener('scroll', (e) => {
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  const vp = $('.vprev-wrap'); if (vp) return vp.remove();
   const m = $('.modal-wrap'); if (m) return m.remove();
   const ds = $('.dsheet-wrap'); if (ds) return ds.remove();
   const r = route();

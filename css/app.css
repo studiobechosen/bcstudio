@@ -689,3 +689,36 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 /* detail: slightly larger primary actions */
 .d-actions .btn { min-height: 40px; }
 .d-actions .btn.primary, .d-actions .btn.accent { font-weight: 600; }
+
+/* ===== v7: video preview, locks, today tint, copy contrast, narrower desktop calendar ===== */
+.mprev.vid { position: relative; cursor: pointer; }
+.mprev .playb { position: absolute; inset: 0; margin: auto; width: 26px; height: 26px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; box-shadow: 0 0 0 1.5px rgba(255,255,255,.7); }
+.mprev .playb svg { margin-left: 2px; fill: #fff; }
+.mprev.vid:hover .playb { background: var(--brand, #0b4f4a); }
+.vprev-wrap { position: fixed; inset: 0; z-index: 200; background: rgba(8,12,12,.78); display: grid; place-items: center; padding: 18px; animation: fadeUp .25s ease both; }
+.vprev { position: relative; max-width: min(92vw, 420px); max-height: 88vh; }
+.vprev video { display: block; max-width: 100%; max-height: 86vh; border-radius: 14px; background: #000; }
+.vprev .vclose { position: absolute; top: -12px; right: -12px; z-index: 2; background: #fff; color: #111; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+
+/* Copy button: clear white text and icon */
+.btn.cp, .btn.cp svg { color: #fff !important; }
+.btn.cp { background: #0b4f4a; border-color: #0b4f4a; font-weight: 600; opacity: 1; }
+.btn.cp svg { stroke: #fff; opacity: 1; }
+.btn.cp.ok { background: #14613f; border-color: #14613f; }
+
+/* Today's content: a soft blue tint so it stands out */
+.pcard.is-today, .bcard.is-today { background: #f1f6fd; border-color: #cfe0f6; }
+.bcol.today { background: #f6f9fe; }
+
+/* Locked content */
+.pcard.locked, .bcard.locked { cursor: pointer; background: #fafaf8; }
+.pcard.locked .thumb, .bcard.locked .bthumb { position: relative; overflow: hidden; }
+.lk-ph { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #9aa8a6, #6b7c7a); }
+.lk-ph.t-reel { background: linear-gradient(135deg, #d9a1b6, #a8607f); } .lk-ph.t-post { background: linear-gradient(135deg, #9db8dc, #5f86b8); } .lk-ph.t-carousel { background: linear-gradient(135deg, #e0bf8c, #b88a43); }
+.pcard.locked .ptitle.blur, .bcard.locked .bt.blur { filter: blur(4px); user-select: none; }
+.pill.lockpill { background: #ececea; color: #55605e; display: inline-flex; align-items: center; gap: 4px; }
+.lockmsg { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 6px 4px 2px; color: #0b4f4a; }
+.lockmsg p { margin: 0; color: #3d4745; font-size: .92rem; line-height: 1.55; }
+
+/* Desktop: keep the calendar a comfortable width, centred */
+@media (min-width: 1000px) { .home { max-width: 1000px; margin-inline: auto; } }
