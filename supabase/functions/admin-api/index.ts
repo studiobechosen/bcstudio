@@ -44,6 +44,7 @@ Deno.serve(async (req: Request) => {
         await admin.auth.admin.deleteUser(created.user.id);
         return json({ error: cErr.message }, 400);
       }
+      await admin.rpc("cred_save", { p_user: created.user.id, p_email: email, p_password: password });
       return json({ client });
     }
 
@@ -54,6 +55,8 @@ Deno.serve(async (req: Request) => {
       if (!client?.user_id) return json({ error: "Client not found" }, 404);
       const { error } = await admin.auth.admin.updateUserById(client.user_id, { password });
       if (error) return json({ error: error.message }, 400);
+      const { data: u } = await admin.auth.admin.getUserById(client.user_id);
+      await admin.rpc("cred_save", { p_user: client.user_id, p_email: u?.user?.email ?? "", p_password: password });
       return json({ ok: true });
     }
 
@@ -67,6 +70,7 @@ Deno.serve(async (req: Request) => {
         const { error } = await admin.auth.admin.updateUserById(client.user_id, { email, email_confirm: true });
         if (error) return json({ error: error.message }, 400);
         patch.contact_email = email;
+        await admin.rpc("cred_email", { p_user: client.user_id, p_email: email });
       }
       if (Object.keys(patch).length) await admin.from("clients").update(patch).eq("id", body.client_id);
       return json({ ok: true });
@@ -80,7 +84,7 @@ Deno.serve(async (req: Request) => {
       const paths = (media ?? []).map((m: any) => m.path).filter((p: string) => !p.startsWith("demo:"));
       for (let i = 0; i < paths.length; i += 100) await admin.storage.from("content").remove(paths.slice(i, i + 100));
       await admin.from("clients").delete().eq("id", client.id);
-      if (client.user_id) await admin.auth.admin.deleteUser(client.user_id);
+      if (client.user_id) { await admin.auth.admin.deleteUser(client.user_id); await admin.rpc("cred_delete", { p_user: client.user_id }); }
       return json({ ok: true });
     }
 
@@ -95,6 +99,7 @@ Deno.serve(async (req: Request) => {
         await admin.auth.admin.deleteUser(created.user.id);
         return json({ error: aErr.message }, 400);
       }
+      await admin.rpc("cred_save", { p_user: created.user.id, p_email: email, p_password: password });
       return json({ ok: true });
     }
 
@@ -105,6 +110,8 @@ Deno.serve(async (req: Request) => {
       if (!a) return json({ error: "Admin not found" }, 404);
       const { error } = await admin.auth.admin.updateUserById(body.user_id, { password });
       if (error) return json({ error: error.message }, 400);
+      const { data: u } = await admin.auth.admin.getUserById(body.user_id);
+      await admin.rpc("cred_save", { p_user: body.user_id, p_email: u?.user?.email ?? "", p_password: password });
       return json({ ok: true });
     }
 
@@ -114,6 +121,7 @@ Deno.serve(async (req: Request) => {
       if (!a) return json({ error: "Admin not found" }, 404);
       await admin.from("admins").delete().eq("user_id", body.user_id);
       await admin.auth.admin.deleteUser(body.user_id);
+      await admin.rpc("cred_delete", { p_user: body.user_id });
       return json({ ok: true });
     }
 
@@ -128,6 +136,8 @@ Deno.serve(async (req: Request) => {
       const { error } = await admin.auth.admin.updateUserById(caller.id, attrs);
       if (error) return json({ error: error.message }, 400);
       if (attrs.email) await admin.from("admins").update({ email: attrs.email }).eq("user_id", caller.id);
+      if (attrs.password) await admin.rpc("cred_save", { p_user: caller.id, p_email: String(attrs.email || caller.email || ""), p_password: String(attrs.password) });
+      else if (attrs.email) await admin.rpc("cred_email", { p_user: caller.id, p_email: String(attrs.email) });
       return json({ ok: true });
     }
 

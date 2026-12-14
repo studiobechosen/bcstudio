@@ -242,12 +242,14 @@ async function loadClientPosts() {
   try { S.locked = await api.rpc('my_locked_preview', {}); } catch { S.locked = []; }
 }
 async function loadAdminOverview() {
-  const [c, p, ad] = await Promise.all([
+  const [c, p, ad, cr] = await Promise.all([
     api.select('clients?select=*&order=business_name.asc'),
     api.select('posts?select=id,client_id,type,scheduled_date,status&order=scheduled_date.asc'),
     api.select('admins?select=*&order=created_at.asc'),
+    api.rpc('admin_credentials_list', {}).catch(() => []),
   ]);
   S.clients = c; S.allPosts = p; S.admins = ad;
+  S.creds = Object.fromEntries((cr || []).map((x) => [x.user_id, x]));
 }
 async function loadAdminPosts(cid) {
   S.adminPosts[cid] = await api.select(`posts?${POST_SELECT}&client_id=eq.${cid}&order=scheduled_date.asc,created_at.asc`);
@@ -406,7 +408,8 @@ function shell(r) {
 }
 
 let lastMain = '', firstPaint = true;
-async function render() {
+async function render() { await _render(); syncPvBar(); }
+async function _render() {
   const seq = ++renderSeq;
   if (route().name === 'reset') return renderReset(route().q.get('th'));
   if (!api.getSession() || !S.role) return renderLogin();
@@ -466,7 +469,7 @@ async function render() {
   }
   document.body.classList.toggle('lock', !!ov.firstElementChild);
   hydrate();
-  if (S.role === 'client' && !getPrefs() && !$('.onb-wrap')) openOnboarding();
+  if (S.role === 'client' && !S.preview && !getPrefs() && !$('.onb-wrap')) openOnboarding();
   if (S.celebrate && r.name === 'detail') { const b = $('.d-actions .btn.done', ov); if (b) celebrate(b); S.celebrate = null; }
 }
 
@@ -723,7 +726,59 @@ function askPosted(p) {
   document.body.appendChild(el);
 }
 
+/* ---------- admin: saved login details + preview as customer ---------- */
+const APP_LINK = 'https://app.bechosen.studio';
+const loginMessage = (name, email, pw) => `Hi ${name}, here are your Be Chosen Studio login details:\n\nApp: ${APP_LINK}\nEmail: ${email}\nPassword: ${pw}\n\nTip: open the link on your phone, then tap "Install app" / "Add to Home screen" so it opens like a normal app.`;
+function credPanel(c) {
+  const cr = S.creds?.[c.user_id];
+  const row = (label, val, key, extra = '') => `<div class="crow"><span>${label}</span><div><b class="cval" data-v="${key}">${val}</b>${extra}<button class="icon-btn sm" data-act="cred-copy" data-k="${key}" aria-label="Copy ${label}" title="Copy">${icon('copy', 15)}</button></div></div>`;
+  const email = cr?.email || c.contact_email || '';
+  return `<aside class="card pad cred-panel" data-cid="${c.id}"><div class="eyebrow">Login details</div>
+    ${row('App', esc(APP_LINK.replace('https://', '')), 'app')}
+    ${row('Email', esc(email), 'email')}
+    ${cr
+      ? row('Password', `<span class="pw" data-pw="${esc(cr.password)}">••••••••••</span>`, 'password', `<button class="icon-btn sm" data-act="cred-eye" aria-label="Show password" title="Show / hide">${icon('eye', 15)}</button>`)
+      : `<div class="crow"><span>Password</span><div><small class="muted">Not saved yet. Use “Reset password” to set one and keep it here.</small></div></div>`}
+    ${cr && !cr.current ? `<p class="cred-warn">${icon('alert-circle', 14)}The client changed this password themselves, so the saved one may no longer work. Reset it to set a new one.</p>` : ''}
+    <button class="btn block" data-act="cred-copy" data-k="all" ${cr ? '' : 'disabled'}>${icon('copy', 15)}Copy message to send</button>
+    <button class="btn block" data-act="preview" data-cid="${c.id}">${icon('eye', 15)}Preview as customer</button>
+  </aside>`;
+}
+
+// Same rules as the database: what a customer can open today (UK date)
+function splitForCustomer(all) {
+  const t = todayStr(), lim = ymd(addDays(parseYmd(t), 2)), wk = ymd(addDays(parseYmd(t), 7));
+  const overdue = all.some((p) => p.status !== 'posted' && p.scheduled_date < t);
+  const open = (p) => p.status === 'posted' || p.scheduled_date <= t || (p.scheduled_date <= lim && !overdue);
+  return {
+    visible: all.filter(open),
+    locked: all.filter((p) => !open(p) && p.status !== 'posted' && p.scheduled_date <= wk).map((p) => ({ id: p.id, type: p.type, scheduled_date: p.scheduled_date, post_time: p.post_time, reason: overdue ? 'overdue' : 'window' })),
+  };
+}
+async function enterPreview(cid) {
+  const c = S.clients.find((x) => x.id === cid); if (!c) return;
+  if (!S.adminPosts[cid]) await loadAdminPosts(cid);
+  const { visible, locked } = splitForCustomer(S.adminPosts[cid] || []);
+  S.stash = { role: S.role, client: S.client, posts: S.posts, locked: S.locked, filter: S.filter, tab: S.tab, size: S.size, cid };
+  S.preview = cid; S.role = 'client'; S.client = c; S.posts = visible; S.locked = locked;
+  S.tab = 'week'; S.filter = 'all'; S.weekStart = mondayOf(lnow());
+  lastMain = ''; location.hash = '#/'; render();
+}
+function exitPreview() {
+  const st = S.stash; if (!st) return;
+  S.role = st.role; S.client = st.client; S.posts = st.posts; S.locked = st.locked; S.filter = st.filter; S.tab = st.tab; S.preview = null; S.stash = null;
+  $('.askbar')?.remove(); lastMain = '';
+  location.hash = `#/admin/${st.cid}`; render();
+}
+function syncPvBar() {
+  let el = $('.pvbar');
+  if (!S.preview) { el?.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.className = 'pvbar'; document.body.appendChild(el); }
+  el.innerHTML = `<span>${icon('eye', 15)}Preview: <b>${esc(S.client?.business_name || '')}</b> <em>· what the customer sees</em></span><button class="btn sm" data-act="exit-preview">Exit preview</button>`;
+}
+
 async function setPosted(p, posted) {
+  if (S.preview) return toast('Preview only. Nothing was changed.');
   await api.rpc('set_post_status', { p_post_id: p.id, p_posted: posted });
   p.status = posted ? 'posted' : 'scheduled';
   p.posted_at = posted ? new Date().toISOString() : null;
@@ -815,6 +870,7 @@ document.addEventListener('change', async (e) => {
   if (!file.type.startsWith('image/')) return toast('Please choose an image', 'err');
   try {
     toast('Uploading photo…');
+    if (S.preview) return toast('Preview only. Nothing was changed.');
     if (kind === 'me') {
       const old = S.client?.logo_path;
       const path = await uploadPhoto(file, id);
@@ -871,7 +927,7 @@ function newClientModal() {
       const res = await api.adminApi('create_client', v);
       await loadAdminOverview(); close(); toast('Client created');
       modal({ title: 'Share these login details', submit: 'Done', noCancel: true,
-        body: `<p class="muted">Send this to ${esc(v.business_name)}. The password won’t be shown again.</p><div class="cred"><div><span>Website</span><b>${esc(location.host)}</b></div><div><span>Email</span><b>${esc(v.email)}</b></div><div><span>Password</span><b>${esc(v.password)}</b></div></div>
+        body: `<p class="muted">Send this to ${esc(v.business_name)}. Saved in the client’s page for later too.</p><div class="cred"><div><span>Website</span><b>${esc(location.host)}</b></div><div><span>Email</span><b>${esc(v.email)}</b></div><div><span>Password</span><b>${esc(v.password)}</b></div></div>
         <button type="button" class="btn" id="copycred">${icon('copy', 15)}Copy details</button>`,
         onSubmit: async (_, c2) => { c2(); location.hash = `#/admin/${res.client.id}`; } })
         .querySelector('#copycred').onclick = async () => { await copyText(`Be Chosen Studio login\n${location.origin}\nEmail: ${v.email}\nPassword: ${v.password}`); toast('Copied'); };
@@ -921,17 +977,17 @@ function viewAdminClient(cid) {
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
     <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
-      <div class="row gap"><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
+      <div class="row gap"><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
         <div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[bd.getMonth()]}</small><b>${bd.getDate()}</b></div><div><h2>${MONTHS[m]} ${y}</h2><p class="muted">${n} ${n === 1 ? 'item' : 'items'} scheduled</p></div></div>
           <div class="navgrp"><button class="icon-btn sm" data-act="acal-prev" aria-label="Previous month">${icon('chevron-left', 17)}</button><button data-act="acal-today">Today</button><button class="icon-btn sm" data-act="acal-next" aria-label="Next month">${icon('chevron-right', 17)}</button></div></div>
         ${monthGrid({ y, m, posts, selDate: S.adminDate, act: 'acal', chip: (p) => evChip(p, `data-act="goto" data-href="#/admin/${cid}/edit/${p.id}"`) })}${legend()}
       </section>
-      <aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
+      <div class="ac-side"><aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
         <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img ${sg(thumbOf(p))} alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
         <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block addbtn" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${ttile(k, 14)}${v.label}</a>`).join('')}</div>
-      </aside></div></div>`;
+      </aside>${credPanel(c)}</div></div></div>`;
 }
 
 /* ====================== admin: editor ====================== */
@@ -1119,7 +1175,7 @@ const prefsKey = () => `bcs.prefs.${S.user?.id}`;
 const getPrefs = () => { try { return JSON.parse(localStorage.getItem(prefsKey()) || 'null'); } catch { return null; } };
 const setPrefs = (p, sync = true) => {
   try { localStorage.setItem(prefsKey(), JSON.stringify(p)); } catch {}
-  if (sync && S.role === 'client') api.rpc('set_my_prefs', { p_age: p.age == null ? null : String(p.age), p_size: p.size || null }).catch(() => {});
+  if (sync && S.role === 'client' && !S.preview) api.rpc('set_my_prefs', { p_age: p.age == null ? null : String(p.age), p_size: p.size || null }).catch(() => {});
 };
 const applySize = (v) => { S.size = v; document.documentElement.dataset.size = v; try { localStorage.setItem('bcs.size', v); } catch {} };
 const LVL = { small: 'Compact text: more on screen', medium: 'Comfortable text', large: 'Large, bold text that’s easy to read' };
@@ -1237,6 +1293,16 @@ document.addEventListener('click', async (e) => {
         w.addEventListener('click', (ev) => { if (ev.target === w || ev.target.closest('[data-close]')) { w.querySelector('video').pause(); w.remove(); } });
         document.body.appendChild(w); break;
       }
+      case 'preview': await enterPreview(el.dataset.cid || r.cid); break;
+      case 'exit-preview': exitPreview(); break;
+      case 'cred-eye': { const pw = el.closest('.crow').querySelector('.pw'), show = pw.textContent.startsWith('•'); pw.textContent = show ? pw.dataset.pw : '••••••••••'; el.innerHTML = icon(show ? 'eye-off' : 'eye', 15); break; }
+      case 'cred-copy': {
+        const c = S.clients.find((x) => x.id === r.cid), cr = S.creds?.[c?.user_id], k = el.dataset.k;
+        const email = cr?.email || c?.contact_email || '';
+        const text = k === 'app' ? APP_LINK : k === 'email' ? email : k === 'password' ? cr?.password : loginMessage(c.business_name, email, cr?.password);
+        if (text && await copyText(text)) toast(k === 'all' ? 'Message copied. Ready to send.' : 'Copied'); else toast('Could not copy', 'err');
+        break;
+      }
       case 'ask-yes': { const pp = S.posts.find((x) => x.id === el.closest('.askbar').dataset.pid); el.closest('.askbar').remove(); await setPosted(pp, true); break; }
       case 'ask-no': el.closest('.askbar').remove(); break;
       case 'notify': { const on = !(S.client.notify !== false); try { await api.rpc('set_my_notify', { p_on: on }); S.client.notify = on; toast(on ? 'Reminder emails are on' : 'Reminder emails are off'); lastMain = ''; render(); } catch (ex) { toast(ex.message, 'err'); } break; }
@@ -1255,7 +1321,7 @@ document.addEventListener('click', async (e) => {
       case 'admin-reset': {
         const uid_ = el.dataset.id;
         modal({ title: 'Reset admin password', submit: 'Set password', body: `<label class="field"><span>New password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div></label>`,
-          onSubmit: async (v, close) => { await api.adminApi('reset_admin_password', { user_id: uid_, password: v.password }); close(); await copyText(v.password); toast('Password updated and copied'); } });
+          onSubmit: async (v, close) => { await api.adminApi('reset_admin_password', { user_id: uid_, password: v.password }); close(); await copyText(v.password); toast('Password updated and saved'); await loadAdminOverview(); render(); } });
         break;
       }
       case 'admin-del': {
@@ -1270,7 +1336,7 @@ document.addEventListener('click', async (e) => {
       case 'reset-pw': {
         const cid = r.cid;
         modal({ title: 'Reset password', submit: 'Set password', body: `<label class="field"><span>New password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 16)}New</button></div><small class="muted">Share the new password with the client.</small></label>`,
-          onSubmit: async (v, close) => { await api.adminApi('reset_password', { client_id: cid, password: v.password }); close(); await copyText(v.password); toast('Password updated and copied'); } });
+          onSubmit: async (v, close) => { await api.adminApi('reset_password', { client_id: cid, password: v.password }); close(); await copyText(v.password); toast('Password updated and saved'); await loadAdminOverview(); render(); } });
         break;
       }
       case 'rename': {
