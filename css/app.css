@@ -739,3 +739,23 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .pvbar .btn { background: #fff; color: #0b4f4a; border-color: #fff; font-weight: 600; flex: none; }
 @media (max-width: 520px) { .pvbar em { display: none; } }
 .askbar { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+
+/* ===== v9: chat link + hidden-from-client ===== */
+.chatlink { display: inline-flex; align-items: center; gap: 7px; max-width: 260px; padding: 4px 10px 4px 5px; border: 1px solid var(--line, #e3e2dc); border-radius: 99px; background: #fff; color: inherit; font-size: .78rem; font-weight: 500; text-decoration: none; }
+.chatlink img { width: 20px; height: 20px; border-radius: 6px; object-fit: cover; flex: none; }
+.chatlink span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chatlink svg { flex: none; opacity: .55; }
+.chatlink:hover { border-color: #0b4f4a; }
+.chatlink.empty { padding: 4px 10px; color: var(--muted, #6b7280); border-style: dashed; cursor: pointer; background: transparent; }
+.soc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.acct-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 10px; }
+.acct input { position: absolute; opacity: 0; pointer-events: none; }
+.acct span { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1.5px solid var(--line, #e3e2dc); border-radius: 12px; font-size: .84rem; font-weight: 500; cursor: pointer; background: #fff; }
+.acct img { width: 24px; height: 24px; border-radius: 7px; object-fit: cover; }
+.acct input:checked + span { border-color: #0b4f4a; background: #eef6f4; box-shadow: 0 0 0 2px rgba(11,79,74,.12); }
+.ev.ghost, .mrow.ghost { opacity: .6; }
+.ev.ghost b { text-decoration: none; font-style: italic; }
+.hide-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px; margin: 4px 0 12px; border: 1px solid var(--line, #e3e2dc); border-radius: 12px; background: #fafaf8; }
+.hide-row > div { display: grid; gap: 2px; }
+.hide-row b { display: inline-flex; align-items: center; gap: 6px; font-size: .88rem; }
+.hide-row small { font-size: .76rem; line-height: 1.35; }

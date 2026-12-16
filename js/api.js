@@ -83,6 +83,7 @@ async function rest(method, path, { body, prefer } = {}) {
 }
 export const select = (path) => rest('GET', path);
 export const insert = (table, row) => rest('POST', table, { body: row, prefer: 'return=representation' });
+export const upsert = (table, row, conflict) => rest('POST', `${table}?on_conflict=${conflict}`, { body: row, prefer: 'resolution=merge-duplicates,return=representation' });
 export const update = (table, filter, patch) => rest('PATCH', `${table}?${filter}`, { body: patch, prefer: 'return=representation' });
 export const remove = (table, filter) => rest('DELETE', `${table}?${filter}`);
 export const rpc = (fn, args) => rest('POST', `rpc/${fn}`, { body: args });

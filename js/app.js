@@ -242,13 +242,15 @@ async function loadClientPosts() {
   try { S.locked = await api.rpc('my_locked_preview', {}); } catch { S.locked = []; }
 }
 async function loadAdminOverview() {
-  const [c, p, ad, cr] = await Promise.all([
+  const [c, p, ad, cr, mt] = await Promise.all([
     api.select('clients?select=*&order=business_name.asc'),
-    api.select('posts?select=id,client_id,type,scheduled_date,status&order=scheduled_date.asc'),
+    api.select('posts?select=id,client_id,type,scheduled_date,status,hidden_from_client&order=scheduled_date.asc'),
     api.select('admins?select=*&order=created_at.asc'),
     api.rpc('admin_credentials_list', {}).catch(() => []),
+    api.select('client_admin_meta?select=*').catch(() => []),
   ]);
   S.clients = c; S.allPosts = p; S.admins = ad;
+  S.meta = Object.fromEntries((mt || []).map((x) => [x.client_id, x]));
   S.creds = Object.fromEntries((cr || []).map((x) => [x.user_id, x]));
 }
 async function loadAdminPosts(cid) {
@@ -503,7 +505,7 @@ const wideMQ = matchMedia('(min-width: 1100px)');
 const ttile = (t, s = 13) => `<i class="ttile t-${t}">${icon(TYPES[t].icon, s)}</i>`;
 const evChip = (p, attrs) => {
   const title = p.title || TYPES[p.type].label;
-  return `<span class="ev t-${p.type} ${p.status === 'posted' ? 'done' : ''}" ${attrs} title="${esc(title)}">${icon(TYPES[p.type].icon, 12)}<b>${esc(short(title))}</b>${p.status === 'posted' ? icon('check', 11, 'ev-ok') : ''}</span>`;
+  return `<span class="ev t-${p.type} ${p.status === 'posted' ? 'done' : ''} ${p.hidden_from_client ? 'ghost' : ''}" ${attrs} title="${esc(title)}">${icon(TYPES[p.type].icon, 12)}<b>${esc(short(title))}</b>${p.hidden_from_client ? icon('eye-off', 11, 'ev-ok') : p.status === 'posted' ? icon('check', 11, 'ev-ok') : ''}</span>`;
 };
 
 function statsRow(posts, y, m) {
@@ -749,7 +751,7 @@ function credPanel(c) {
 function splitForCustomer(all) {
   // customer sees everything up to the end of this UK week; later weeks stay hidden
   const wkEnd = ymd(addDays(mondayOf(lnow()), 6));
-  return { visible: all.filter((p) => p.status === 'posted' || p.scheduled_date <= wkEnd), locked: [] };
+  return { visible: all.filter((p) => !p.hidden_from_client && (p.status === 'posted' || p.scheduled_date <= wkEnd)), locked: [] };
 }
 async function enterPreview(cid) {
   const c = S.clients.find((x) => x.id === cid); if (!c) return;
@@ -913,14 +915,37 @@ function viewAdminClients() {
     ${cards ? `<div class="ccards">${cards}</div>` : `<div class="empty">${icon('users', 26)}<h3>No clients yet</h3><p class="muted">Add your first client to create their login and start scheduling content.</p><button class="btn primary" data-act="new-client">${icon('plus', 17)}New client</button></div>`}</div>`;
 }
 
+/* ---------- admin: chat link (which Claude account + conversation) ---------- */
+const CHAT_ACCTS = { hexi: ['Hexi Claude', 'assets/chat-hexi.png'], bechosen: ['Be Chosen Claude', 'assets/chat-bechosen.png'] };
+const chatShort = (u) => { try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, '').replace(/^www\./, ''); } catch { return u; } };
+function chatFields(m) {
+  const cur = m?.chat_account || '';
+  return `<h4 class="mh">Chat link <small class="muted">(only you see this)</small></h4>
+    <div class="acct-pick">${Object.entries(CHAT_ACCTS).map(([k, [label, img]]) => `<label class="acct"><input type="radio" name="chat_account" value="${k}" ${cur === k ? 'checked' : ''} /><span><img src="${img}" alt="" />${label}</span></label>`).join('')}</div>
+    <label class="field"><span>Chat link</span><input name="chat_url" type="url" inputmode="url" placeholder="https://claude.ai/chat/…" value="${esc(m?.chat_url || '')}" /></label>`;
+}
+async function saveChat(cid, v) {
+  const url = (v.chat_url || '').trim();
+  if (!url) { await api.remove('client_admin_meta', `client_id=eq.${cid}`).catch(() => {}); return; }
+  const fixed = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+  await api.upsert('client_admin_meta', { client_id: cid, chat_account: v.chat_account || 'bechosen', chat_url: fixed, updated_at: new Date().toISOString() }, 'client_id');
+}
+function chatChip(c) {
+  const m = S.meta?.[c.id];
+  if (!m?.chat_url) return `<button class="chatlink empty" data-act="rename">${icon('plus', 13)}Add chat link</button>`;
+  const [label, img] = CHAT_ACCTS[m.chat_account] || CHAT_ACCTS.bechosen;
+  return `<a class="chatlink" href="${esc(m.chat_url)}" target="_blank" rel="noopener noreferrer" title="${esc(label)} · open chat"><img src="${img}" alt="${esc(label)}" /><span>${esc(chatShort(m.chat_url))}</span>${icon('external-link', 13)}</a>`;
+}
+
 function newClientModal() {
   modal({
     title: 'New client', submit: 'Create client',
     body: `<label class="field"><span>Business name</span><input name="business_name" required placeholder="e.g. Mama’s Finest" /></label>
       <label class="field"><span>Login email</span><input name="email" type="email" required placeholder="owner@business.co.uk" /></label>
-      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 15)}New</button></div><small class="muted">Share this with the client. They can change it in Account.</small></label>`,
+      <label class="field"><span>Password</span><div class="row"><input name="password" type="text" minlength="8" required value="${genPassword()}" /><button type="button" class="btn" data-gen>${icon('refresh-cw', 15)}New</button></div><small class="muted">Share this with the client. They can change it in Account.</small></label>${chatFields(null)}`,
     onSubmit: async (v, close) => {
       const res = await api.adminApi('create_client', v);
+      try { await saveChat(res.client.id, v); } catch { /* chat link can be added later */ }
       await loadAdminOverview(); close(); toast('Client created');
       modal({ title: 'Share these login details', submit: 'Done', noCancel: true,
         body: `<p class="muted">Send this to ${esc(v.business_name)}. Saved in the client’s page for later too.</p><div class="cred"><div><span>Website</span><b>${esc(location.host)}</b></div><div><span>Email</span><b>${esc(v.email)}</b></div><div><span>Password</span><b>${esc(v.password)}</b></div></div>
@@ -972,7 +997,7 @@ function viewAdminClient(cid) {
   const bd = new Date(y, m, y === now0.getFullYear() && m === now0.getMonth() ? now0.getDate() : 1);
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
-    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
+    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${chatChip(c)}${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
       <div class="row gap"><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
@@ -981,7 +1006,7 @@ function viewAdminClient(cid) {
         ${monthGrid({ y, m, posts, selDate: S.adminDate, act: 'acal', chip: (p) => evChip(p, `data-act="goto" data-href="#/admin/${cid}/edit/${p.id}"`) })}${legend()}
       </section>
       <div class="ac-side"><aside class="card pad day-panel"><div class="eyebrow">${longDate(S.adminDate)}</div>
-        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img ${sg(thumbOf(p))} alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
+        <div class="day-list">${dayItems.length ? dayItems.map((p) => `<a class="mrow ${p.hidden_from_client ? 'ghost' : ''}" href="#/admin/${cid}/edit/${p.id}"><span class="mthumb t-${p.type}">${thumbOf(p) ? `<img ${sg(thumbOf(p))} alt="" />` : icon(TYPES[p.type].icon, 17)}</span><span class="mi"><b>${esc(short(p.title || TYPES[p.type].label, 24))}</b><small>${TYPES[p.type].label} · ${p.hidden_from_client ? 'Hidden from client' : p.status === 'posted' ? 'Posted' : 'Scheduled'}</small></span>${icon('pencil', 15, 'chev')}</a>`).join('') : '<p class="muted">Nothing scheduled for this day.</p>'}</div>
         <div class="add-row"><span class="eyebrow">Add content</span>${Object.entries(TYPES).map(([k, v]) => `<a class="btn block addbtn" href="#/admin/${cid}/edit/new?date=${S.adminDate}&type=${k}">${ttile(k, 14)}${v.label}</a>`).join('')}</div>
       </aside>${credPanel(c)}</div></div></div>`;
 }
@@ -992,12 +1017,12 @@ function initEditor(r) {
   if (E && E.key === key) return;
   const posts = S.adminPosts[r.cid] || [];
   if (r.pid === 'new') {
-    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), time: '10:00', title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
+    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), time: '10:00', hidden: false, title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
     CAPS.forEach(([k]) => (E[k] = ''));
   } else {
     const p = posts.find((x) => x.id === r.pid);
     if (!p) { E = null; return; }
-    E = { key, cid: r.cid, id: p.id, type: p.type, date: p.scheduled_date, time: hhmm(p.post_time), title: p.title || '', notes: p.notes || '', removed: [], dirty: false, saving: false, prog: null,
+    E = { key, cid: r.cid, id: p.id, type: p.type, date: p.scheduled_date, time: hhmm(p.post_time), hidden: !!p.hidden_from_client, title: p.title || '', notes: p.notes || '', removed: [], dirty: false, saving: false, prog: null,
       media: mediaOf(p).map((m) => ({ id: m.id, path: m.path, kind: m.kind, existing: true })),
       thumbs: (p.post_media || []).filter((m) => m.kind === 'thumb') };
     CAPS.forEach(([k]) => (E[k] = p[k] || ''));
@@ -1022,6 +1047,7 @@ function viewEditor(r) {
       <div class="seg wide">${Object.entries(TYPES).map(([k, v]) => `<button type="button" class="${E.type === k ? 'on' : ''}" data-act="ed-type" data-v="${k}" ${E.id ? 'disabled' : ''}>${icon(v.icon, 16)}${v.label}</button>`).join('')}</div>
       <div class="grid2"><label class="field"><span>Post date</span><input type="date" data-f="date" value="${E.date}" required /></label>
         <label class="field"><span>Post time <small>(UK time)</small></span><input type="time" data-f="time" value="${E.time}" required /></label></div>
+      <div class="hide-row"><div><b>${icon('eye-off', 15)}Hide from client</b><small class="muted">Only you can see it (faded). The client won’t see it or get emails for it.</small></div><button type="button" class="switch ${E.hidden ? 'on' : ''}" data-act="e-hide" role="switch" aria-checked="${!!E.hidden}"><i></i></button></div>
       <div class="grid2" style="grid-template-columns:1fr">
         <label class="field"><span>Title <small>(only the client sees this)</small></span><input data-f="title" value="${esc(E.title)}" placeholder="e.g. Spring offer" /></label></div>
       <div class="field"><span>${E.type === 'reel' ? 'Reel video' : E.type === 'post' ? 'Image' : 'Carousel images'} <small>${TYPES[E.type].hint}</small></span>
@@ -1093,7 +1119,7 @@ async function saveEditor() {
   if (E.type !== 'carousel' && n !== 1) return fail(E.type === 'reel' ? 'Please add the reel video.' : 'Please add the image.');
 
   E.saving = true; E.prog = { pct: 2, text: 'Saving…' }; rerenderEditor();
-  const row = { type: E.type, title: E.title.trim(), scheduled_date: E.date, post_time: E.time || '10:00', notes: E.notes.trim() || null };
+  const row = { type: E.type, title: E.title.trim(), scheduled_date: E.date, post_time: E.time || '10:00', hidden_from_client: !!E.hidden, notes: E.notes.trim() || null };
   CAPS.forEach(([k]) => (row[k] = E[k].trim() || null));
   const uploaded = [];
   let post, created = false;
@@ -1289,6 +1315,7 @@ document.addEventListener('click', async (e) => {
         w.addEventListener('click', (ev) => { if (ev.target === w || ev.target.closest('[data-close]')) { w.querySelector('video').pause(); w.remove(); } });
         document.body.appendChild(w); break;
       }
+      case 'e-hide': E.hidden = !E.hidden; E.dirty = true; rerenderEditor(); break;
       case 'preview': await enterPreview(el.dataset.cid || r.cid); break;
       case 'exit-preview': exitPreview(); break;
       case 'cred-eye': { const pw = el.closest('.crow').querySelector('.pw'), show = pw.textContent.startsWith('•'); pw.textContent = show ? pw.dataset.pw : '••••••••••'; el.innerHTML = icon(show ? 'eye-off' : 'eye', 15); break; }
@@ -1337,9 +1364,10 @@ document.addEventListener('click', async (e) => {
       }
       case 'rename': {
         const c = S.clients.find((x) => x.id === r.cid);
-        modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label><h4 class="mh">Social accounts</h4>${socialInputs(c)}`,
+        modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label><h4 class="mh">Social accounts</h4>${socialInputs(c)}${chatFields(S.meta?.[c.id])}`,
           onSubmit: async (v, close) => {
             await api.adminApi('update_client', { client_id: c.id, business_name: v.business_name, email: v.email });
+            await saveChat(c.id, v);
             const soc = {}; SOC.forEach(([, , , col]) => (soc[col] = (v[col] || '').trim() || null));
             await api.update('clients', `id=eq.${c.id}`, soc);
             await loadAdminOverview(); close(); toast('Saved'); render(); } });
