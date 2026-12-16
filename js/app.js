@@ -251,6 +251,7 @@ async function loadAdminOverview() {
   ]);
   S.clients = c; S.allPosts = p; S.admins = ad;
   S.meta = Object.fromEntries((mt || []).map((x) => [x.client_id, x]));
+  S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0) || a.business_name.localeCompare(b.business_name));
   S.creds = Object.fromEntries((cr || []).map((x) => [x.user_id, x]));
 }
 async function loadAdminPosts(cid) {
@@ -378,7 +379,7 @@ function shell(r) {
   let extra = '';
   if (admin) {
     extra = `<div class="sec"><span>Clients</span><button class="icon-btn sm" data-act="new-client" aria-label="New client">${icon('plus', 15)}</button></div>
-      <div class="nav sub">${S.clients.map((c) => `<a class="nav-item ${r.cid === c.id ? 'on' : ''}" href="#/admin/${c.id}" title="${esc(c.business_name)}">${avatar(c.logo_path, c.business_name, 'sm')}<span>${esc(short(c.business_name, 22))}</span></a>`).join('') || '<p class="side-empty">No clients yet</p>'}</div>`;
+      <div class="nav sub">${S.clients.map((c) => { const pn = !!S.meta?.[c.id]?.pinned; return `<div class="nav-row ${pn ? 'pinned' : ''}"><a class="nav-item ${r.cid === c.id ? 'on' : ''}" href="#/admin/${c.id}" title="${esc(c.business_name)}">${avatar(c.logo_path, c.business_name, 'sm')}<span>${esc(short(c.business_name, 20))}</span></a><button class="pinb" data-act="pin" data-cid="${c.id}" aria-label="${pn ? 'Unpin' : 'Pin to top'}" title="${pn ? 'Unpin' : 'Pin to top'}">${icon('pin', 14)}</button></div>`; }).join('') || '<p class="side-empty">No clients yet</p>'}</div>`;
   } else {
     const { total, done } = monthStats(S.posts, S.month.y, S.month.m);
     extra = `<div class="side-card"><div class="eyebrow">${MONTHS[S.month.m]}</div><div class="sc-num"><b>${done}</b> of ${total} posted</div><div class="bar sm"><i style="width:${total ? Math.round((done / total) * 100) : 0}%"></i></div></div>`;
@@ -905,7 +906,7 @@ function viewAdminClients() {
     const next = items.filter((p) => p.status !== 'posted' && p.scheduled_date >= t)[0];
     const overdue = items.filter((p) => p.status !== 'posted' && p.scheduled_date < t).length;
     return `<a class="ccard" href="#/admin/${c.id}">${avatar(c.logo_path, c.business_name, 'lg')}
-      <div class="cinfo"><b>${esc(c.business_name)}</b><small>${esc(c.contact_email || '')}</small>
+      <div class="cinfo"><b>${S.meta?.[c.id]?.pinned ? icon('pin', 12, 'pin-ind') : ''}${esc(c.business_name)}</b><small>${esc(c.contact_email || '')}</small>
         <div class="mini"><div class="bar sm"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div><span>${done}/${total} posted in ${MON3[m]}</span></div>
         <div class="cmeta">${next ? `<span>${icon('calendar', 13)}Next: ${longDate(next.scheduled_date)}</span>` : '<span class="muted">Nothing upcoming</span>'}${overdue ? `<span class="warn">${icon('alert-circle', 13)}${overdue} overdue</span>` : ''}</div></div>${icon('chevron-right', 16, 'chev')}</a>`;
   }).join('');
@@ -916,8 +917,8 @@ function viewAdminClients() {
 }
 
 /* ---------- admin: chat link (which Claude account + conversation) ---------- */
-const CHAT_ACCTS = { hexi: ['Hexi Claude', 'assets/chat-hexi.png'], bechosen: ['Be Chosen Claude', 'assets/chat-bechosen.png'] };
-const chatShort = (u) => { try { const x = new URL(u); return (x.host + x.pathname).replace(/\/$/, '').replace(/^www\./, ''); } catch { return u; } };
+const CHAT_ACCTS = { hexi: ['Hxii Claude', 'assets/chat-hexi.png'], bechosen: ['Be Chosen Claude', 'assets/chat-bechosen.png'] };
+const chatShort = (u) => { try { const x = new URL(u), id = x.pathname.split('/').filter(Boolean).pop() || ''; return `${x.host.replace(/^www\./, '')}/…${id.slice(0, 5)}`; } catch { return String(u).slice(0, 18); } };
 function chatFields(m) {
   const cur = m?.chat_account || '';
   return `<h4 class="mh">Chat link <small class="muted">(only you see this)</small></h4>
@@ -926,7 +927,7 @@ function chatFields(m) {
 }
 async function saveChat(cid, v) {
   const url = (v.chat_url || '').trim();
-  if (!url) { await api.remove('client_admin_meta', `client_id=eq.${cid}`).catch(() => {}); return; }
+  if (!url) { await api.upsert('client_admin_meta', { client_id: cid, chat_account: null, chat_url: null, updated_at: new Date().toISOString() }, 'client_id').catch(() => {}); return; }
   const fixed = /^https?:\/\//i.test(url) ? url : `https://${url}`;
   await api.upsert('client_admin_meta', { client_id: cid, chat_account: v.chat_account || 'bechosen', chat_url: fixed, updated_at: new Date().toISOString() }, 'client_id');
 }
@@ -998,7 +999,7 @@ function viewAdminClient(cid) {
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
     <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${chatChip(c)}${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
-      <div class="row gap"><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
+      <div class="row gap"><button class="btn" data-act="pin" data-cid="${cid}">${icon('pin', 15)}${S.meta?.[cid]?.pinned ? 'Unpin' : 'Pin to top'}</button><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
         <div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[bd.getMonth()]}</small><b>${bd.getDate()}</b></div><div><h2>${MONTHS[m]} ${y}</h2><p class="muted">${n} ${n === 1 ? 'item' : 'items'} scheduled</p></div></div>
@@ -1316,6 +1317,16 @@ document.addEventListener('click', async (e) => {
         document.body.appendChild(w); break;
       }
       case 'e-hide': E.hidden = !E.hidden; E.dirty = true; rerenderEditor(); break;
+      case 'pin': {
+        const cid = el.dataset.cid, on = !S.meta?.[cid]?.pinned;
+        try {
+          await api.upsert('client_admin_meta', { client_id: cid, pinned: on, updated_at: new Date().toISOString() }, 'client_id');
+          S.meta[cid] = { ...(S.meta[cid] || { client_id: cid }), pinned: on };
+          S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0) || a.business_name.localeCompare(b.business_name));
+          toast(on ? 'Pinned to the top' : 'Unpinned'); render();
+        } catch (ex) { toast(ex.message, 'err'); }
+        break;
+      }
       case 'preview': await enterPreview(el.dataset.cid || r.cid); break;
       case 'exit-preview': exitPreview(); break;
       case 'cred-eye': { const pw = el.closest('.crow').querySelector('.pw'), show = pw.textContent.startsWith('•'); pw.textContent = show ? pw.dataset.pw : '••••••••••'; el.innerHTML = icon(show ? 'eye-off' : 'eye', 15); break; }

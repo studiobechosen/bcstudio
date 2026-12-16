@@ -759,3 +759,16 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .hide-row > div { display: grid; gap: 2px; }
 .hide-row b { display: inline-flex; align-items: center; gap: 6px; font-size: .88rem; }
 .hide-row small { font-size: .76rem; line-height: 1.35; }
+
+/* ===== v10: pinned clients, shorter chat chip ===== */
+.chatlink { max-width: 175px; gap: 6px; }
+.nav-row { position: relative; display: flex; align-items: center; }
+.nav-row .nav-item { flex: 1; min-width: 0; padding-right: 30px; }
+.pinb { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 7px; background: transparent; color: #8a938f; opacity: 0; cursor: pointer; transition: opacity .15s, background .15s; }
+.pinb svg { transform: rotate(35deg); }
+.nav-row:hover .pinb, .pinb:focus-visible { opacity: 1; }
+.nav-row.pinned .pinb { opacity: 1; color: #0b4f4a; }
+.nav-row.pinned .pinb svg { fill: currentColor; }
+.pinb:hover { background: rgba(0,0,0,.06); }
+@media (hover: none) { .pinb { opacity: .55; } .nav-row.pinned .pinb { opacity: 1; } }
+.pin-ind { display: inline; vertical-align: -1px; margin-right: 5px; color: #0b4f4a; fill: currentColor; transform: rotate(35deg); }
