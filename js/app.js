@@ -16,7 +16,8 @@ const CAPS = [
   ['caption_pinned', 'Pinned comment', 'Pinned comment'],
   ['hashtags', 'Hashtags', 'Hashtags'],
 ];
-const MAX_BYTES = 200 * 1024 * 1024;
+// Supabase's per-file cap on the current plan is 50 MB (raise it in Supabase > Storage > Settings on a paid plan, then raise this too)
+const MAX_BYTES = 48 * 1024 * 1024;
 
 /* ====================== state ====================== */
 const now0 = lnow();
@@ -1075,12 +1076,59 @@ function rerenderEditor() {
   hydrate(ov);
 }
 
-function addFiles(list) {
+const mb = (n) => `${(n / 1048576).toFixed(n > 1e7 ? 0 : 1)} MB`;
+
+// Re-encode a too-big video in the browser (plays it silently once and records it at a lower bitrate)
+async function shrinkVideo(file) {
+  const wrap = document.createElement('div');
+  wrap.className = 'shrink-wrap';
+  wrap.innerHTML = `<div class="shrink"><b>Making your video smaller…</b><p class="muted">${esc(file.name)} is ${mb(file.size)}. Keep this page open, it takes about as long as the video itself.</p><div class="bar"><i></i></div><small class="pct">0%</small><button class="btn" data-x>Cancel</button></div>`;
+  document.body.appendChild(wrap);
+  let cancelled = false, rec;
+  $('[data-x]', wrap).onclick = () => { cancelled = true; try { rec?.state !== 'inactive' && rec?.stop(); } catch {} };
+  const v = document.createElement('video');
+  v.src = URL.createObjectURL(file); v.playsInline = true; v.preload = 'auto'; v.muted = false; v.volume = 1;
+  const cleanup = () => { wrap.remove(); try { URL.revokeObjectURL(v.src); } catch {} v.remove(); };
+  try {
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('This video could not be read.')); });
+    const dur = v.duration, target = (MAX_BYTES * 0.88 * 8) / dur;
+    const vbps = Math.max(1.2e6, Math.min(8e6, target - 128e3));
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    await ac.resume();
+    const dest = ac.createMediaStreamDestination();
+    ac.createMediaElementSource(v).connect(dest);   // audio goes to the recorder, not the speakers
+    await v.play();
+    const stream = v.captureStream ? v.captureStream() : v.mozCaptureStream();
+    const out = new MediaStream([...stream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+    if (!mime) throw new Error('This browser can’t shrink videos. Please export a smaller file.');
+    const chunks = [];
+    rec = new MediaRecorder(out, { mimeType: mime, videoBitsPerSecond: vbps, audioBitsPerSecond: 128e3 });
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const done = new Promise((res) => (rec.onstop = res));
+    rec.start(1000);
+    v.ontimeupdate = () => { const p = Math.min(99, Math.round((v.currentTime / dur) * 100)); $('.bar i', wrap).style.width = p + '%'; $('.pct', wrap).textContent = p + '%'; };
+    v.onended = () => rec.state !== 'inactive' && rec.stop();
+    await done; ac.close();
+    if (cancelled) { cleanup(); return null; }
+    const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type: mime.split(';')[0] });
+    cleanup();
+    if (blob.size > MAX_BYTES) throw new Error(`Still ${mb(blob.size)} after shrinking. Please trim the video or export it at a lower quality.`);
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + '-small.' + ext, { type: blob.type });
+  } catch (ex) { cleanup(); throw ex; }
+}
+
+async function addFiles(list) {
   const files = [...list];
   const want = E.type === 'reel' ? 'video/' : 'image/';
-  for (const f of files) {
+  for (let f of files) {
     if (!f.type.startsWith(want)) { toast(`${f.name}: wrong file type for a ${TYPES[E.type].label.toLowerCase()}`, 'err'); continue; }
-    if (f.size > MAX_BYTES) { toast(`${f.name} is over 200 MB`, 'err'); continue; }
+    if (f.size > MAX_BYTES) {
+      if (want !== 'video/') { toast(`${f.name} is ${mb(f.size)}. Images must be under ${mb(MAX_BYTES)}.`, 'err'); continue; }
+      if (!(await confirmModal('This video is too big to upload', `${f.name} is ${mb(f.size)} and the limit is ${mb(MAX_BYTES)}. We can make it smaller automatically (the quality stays good for Instagram, TikTok and Facebook). It takes about as long as the video.`, 'Make it smaller'))) continue;
+      try { f = await shrinkVideo(f); if (!f) continue; toast(`Done. Now ${mb(f.size)}`); } catch (ex) { toast(ex.message, 'err'); continue; }
+    }
     if (E.type !== 'carousel' && E.media.length >= 1) break;
     if (E.type === 'carousel' && E.media.length >= 10) { toast('A carousel can have up to 10 images', 'err'); break; }
     E.media.push({ file: f, kind: want === 'video/' ? 'video' : 'image', preview: URL.createObjectURL(f) });
@@ -1177,7 +1225,8 @@ async function saveEditor() {
   } catch (e) {
     if (created && post) { try { await api.removeFiles(uploaded); await api.remove('posts', `id=eq.${post.id}`); } catch {} }
     E.saving = false; E.prog = null; rerenderEditor();
-    const er = $('#ed-err'); if (er) { er.textContent = e.message || 'Something went wrong while saving.'; er.hidden = false; }
+    const msg = /exceeded the maximum allowed size/i.test(e.message || '') ? 'A file is bigger than the 50 MB storage limit. Remove it and add the smaller version (or upgrade the Supabase plan to allow larger files).' : e.message;
+    const er = $('#ed-err'); if (er) { er.textContent = msg || 'Something went wrong while saving.'; er.hidden = false; }
   }
 }
 
