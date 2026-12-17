@@ -12,7 +12,7 @@ const TYPES = {
 const CAPS = [
   ['caption_instagram', 'Instagram caption', 'Instagram'],
   ['caption_tiktok', 'TikTok caption', 'TikTok'],
-  ['caption_facebook', 'Facebook caption', 'Facebook'],
+  ['caption_facebook', 'YouTube caption', 'YouTube'],
   ['caption_pinned', 'Pinned comment', 'Pinned comment'],
   ['hashtags', 'Hashtags', 'Hashtags'],
 ];
@@ -801,7 +801,7 @@ async function uploadPhoto(file, folder) {
   return path;
 }
 
-const socialInputs = (c) => SOC.map(([k, label, , col]) => `<label class="field soc"><span class="lbl">${brand(k, 22)}${label}</span><input name="${col}" value="${esc(c?.[col] || '')}" placeholder="${k === 'instagram' ? 'instagram.com/yourbusiness or @yourbusiness' : k === 'tiktok' ? 'tiktok.com/@yourbusiness or @yourbusiness' : 'facebook.com/yourbusiness'}" autocapitalize="none" autocomplete="off" /></label>`).join('');
+const socialInputs = (c) => SOC.map(([k, label, , col]) => `<label class="field soc"><span class="lbl">${brand(k, 22)}${label}</span><input name="${col}" value="${esc(c?.[col] || '')}" placeholder="${k === 'instagram' ? 'instagram.com/yourbusiness or @yourbusiness' : k === 'tiktok' ? 'tiktok.com/@yourbusiness or @yourbusiness' : 'youtube.com/@yourchannel or @yourchannel'}" autocapitalize="none" autocomplete="off" /></label>`).join('');
 const sizeToggle = () => `<section class="card pad"><h3>Text size</h3><p class="muted">Pick what feels most comfortable to read.</p><div class="seg wide sizeseg"><button type="button" class="${S.size === 'small' ? 'on' : ''}" data-act="size" data-v="small"><span style="font-size:.85em">Small</span></button><button type="button" class="${S.size === 'medium' ? 'on' : ''}" data-act="size" data-v="medium">Medium</button><button type="button" class="${S.size === 'large' ? 'on' : ''}" data-act="size" data-v="large"><span style="font-size:1.15em">Large</span></button></div>${S.role === 'client' ? `<button type="button" class="linkbtn" data-act="age">Set it by my age instead</button>` : ''}</section>`;
 
 function viewAccount() {
@@ -1141,7 +1141,7 @@ async function addFiles(list) {
     if (!f.type.startsWith(want)) { toast(`${f.name}: wrong file type for a ${TYPES[E.type].label.toLowerCase()}`, 'err'); continue; }
     if (f.size > MAX_BYTES) {
       if (want !== 'video/') { toast(`${f.name} is ${mb(f.size)}. Images must be under ${mb(MAX_BYTES)}.`, 'err'); continue; }
-      if (!(await confirmModal('This video is too big to upload', `${f.name} is ${mb(f.size)} and the limit is ${mb(MAX_BYTES)}. We can make it smaller automatically (the quality stays good for Instagram, TikTok and Facebook). It takes about as long as the video.`, 'Make it smaller'))) continue;
+      if (!(await confirmModal('This video is too big to upload', `${f.name} is ${mb(f.size)} and the limit is ${mb(MAX_BYTES)}. We can make it smaller automatically (the quality stays good for Instagram, TikTok and YouTube). It takes about as long as the video.`, 'Make it smaller'))) continue;
       if (E.type !== 'carousel' && E.media.length >= 1) break;
       const ed = E, ph = { shrinking: true, kind: 'video', name: f.name, size: f.size, pct: 0 };
       E.media.push(ph); rerenderEditor();
