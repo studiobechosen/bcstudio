@@ -780,3 +780,9 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .shrink .bar { height: 8px; border-radius: 99px; background: #e8e8e3; overflow: hidden; }
 .shrink .bar i { display: block; height: 100%; width: 0; background: #0b4f4a; transition: width .4s linear; }
 .shrink .pct { color: #6b7280; }
+
+/* ===== v12: background shrink item ===== */
+.mitem.shrinking .mmeta { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.mitem.shrinking .bar { height: 6px; border-radius: 99px; background: #e8e8e3; overflow: hidden; }
+.mitem.shrinking .bar i { display: block; height: 100%; width: 0; background: #0b4f4a; transition: width .4s linear; }
+.mitem.shrinking .mprev { opacity: .6; }

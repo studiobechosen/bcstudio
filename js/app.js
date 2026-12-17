@@ -1039,7 +1039,7 @@ function viewEditor(r) {
   const accept = E.type === 'reel' ? 'video/mp4,video/quicktime,video/webm' : 'image/jpeg,image/png,image/webp';
   const single = E.type !== 'carousel';
   const full = single && E.media.length >= 1;
-  const mediaHtml = E.media.map((m, i) => `<div class="mitem">
+  const mediaHtml = E.media.map((m, i) => m.shrinking ? `<div class="mitem shrinking"><div class="mprev vid">${icon('video', 22)}</div><div class="mmeta"><b>Making “${esc(m.name)}” smaller…</b><div class="bar"><i style="width:${m.pct}%"></i></div><small><span class="spct">${m.pct}%</span> · ${mb(m.size)} · you can fill in the title and captions meanwhile</small></div><div class="mact"><button type="button" class="icon-btn sm" data-act="m-del" data-i="${i}" aria-label="Cancel">${icon('x', 16)}</button></div></div>` : `<div class="mitem">
       <div class="mprev ${m.kind === 'video' ? 'vid' : ''}" ${m.kind === 'video' ? `data-act="m-play" data-i="${i}" role="button" tabindex="0" aria-label="Play video" title="Click to preview"` : ''}>${m.kind === 'video' ? (m.preview ? `<video src="${m.preview}#t=0.1" muted playsinline preload="metadata"></video>` : icon('video', 22)) + `<span class="playb">${icon('play', 16)}</span>` : `<img ${m.preview ? `src="${m.preview}"` : `${sg(m.path)}`} alt="" />`}</div>
       <div class="mmeta"><b>${m.file ? esc(m.file.name) : esc(m.path.split('/').pop())}</b><small>${m.file ? fmtBytes(m.file.size) : 'Uploaded'} · ${E.type === 'carousel' ? `Slide ${i + 1}` : m.kind}</small></div>
       <div class="mact">${E.type === 'carousel' ? `<button type="button" class="icon-btn sm" data-act="m-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${icon('arrow-up', 16)}</button><button type="button" class="icon-btn sm" data-act="m-down" data-i="${i}" ${i === E.media.length - 1 ? 'disabled' : ''} aria-label="Move down">${icon('arrow-down', 16)}</button>` : ''}<button type="button" class="icon-btn sm" data-act="m-del" data-i="${i}" aria-label="Remove">${icon('trash-2', 16)}</button></div></div>`).join('');
@@ -1063,7 +1063,7 @@ function viewEditor(r) {
       <p class="form-err" id="ed-err" hidden></p>
       ${E.prog ? `<div class="upl"><div class="bar"><i style="width:${E.prog.pct}%"></i></div><small>${esc(E.prog.text)}</small></div>` : ''}
       <div class="ed-actions">${E.id ? `<button type="button" class="btn danger-ghost" data-act="ed-del" ${E.saving ? 'disabled' : ''}>${icon('trash-2', 16)}Delete</button>` : '<span></span>'}
-        <div class="row gap"><button type="button" class="btn" data-act="close-edit" ${E.saving ? 'disabled' : ''}>Cancel</button><button type="submit" class="btn primary" ${E.saving ? 'disabled' : ''}>${E.saving ? 'Saving…' : E.id ? 'Save changes' : 'Add to calendar'}</button></div></div>
+        <div class="row gap"><button type="button" class="btn" data-act="close-edit" ${E.saving ? 'disabled' : ''}>Cancel</button><button type="submit" class="btn primary" ${E.saving || E.autoSave ? 'disabled' : ''}>${saveLabel()}</button></div></div>
     </form></div></div>`;
 }
 
@@ -1078,25 +1078,24 @@ function rerenderEditor() {
 
 const mb = (n) => `${(n / 1048576).toFixed(n > 1e7 ? 0 : 1)} MB`;
 
-// Re-encode a too-big video in the browser (plays it silently once and records it at a lower bitrate)
-async function shrinkVideo(file) {
-  const wrap = document.createElement('div');
-  wrap.className = 'shrink-wrap';
-  wrap.innerHTML = `<div class="shrink"><b>Making your video smaller…</b><p class="muted">${esc(file.name)} is ${mb(file.size)}. Keep this page open, it takes about as long as the video itself.</p><div class="bar"><i></i></div><small class="pct">0%</small><button class="btn" data-x>Cancel</button></div>`;
-  document.body.appendChild(wrap);
-  let cancelled = false, rec;
-  $('[data-x]', wrap).onclick = () => { cancelled = true; try { rec?.state !== 'inactive' && rec?.stop(); } catch {} };
+// Re-encode a too-big video in the browser (plays it silently once and records it at a lower bitrate).
+// Runs in the background: ph = placeholder item {pct, cancelled, rec}
+async function shrinkVideo(file, ph, onProgress) {
+  let rec;
+  ph.cancel = () => { ph.cancelled = true; try { rec && rec.state !== 'inactive' && rec.stop(); } catch {} };
   const v = document.createElement('video');
   v.src = URL.createObjectURL(file); v.playsInline = true; v.preload = 'auto'; v.muted = false; v.volume = 1;
-  const cleanup = () => { wrap.remove(); try { URL.revokeObjectURL(v.src); } catch {} v.remove(); };
+  let ac;
+  const cleanup = () => { try { URL.revokeObjectURL(v.src); } catch {} try { ac && ac.close(); } catch {} v.remove(); };
   try {
     await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('This video could not be read.')); });
     const dur = v.duration, target = (MAX_BYTES * 0.88 * 8) / dur;
     const vbps = Math.max(1.2e6, Math.min(8e6, target - 128e3));
-    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac = new (window.AudioContext || window.webkitAudioContext)();
     await ac.resume();
     const dest = ac.createMediaStreamDestination();
     ac.createMediaElementSource(v).connect(dest);   // audio goes to the recorder, not the speakers
+    if (ph.cancelled) { cleanup(); return null; }
     await v.play();
     const stream = v.captureStream ? v.captureStream() : v.mozCaptureStream();
     const out = new MediaStream([...stream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
@@ -1107,10 +1106,10 @@ async function shrinkVideo(file) {
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     const done = new Promise((res) => (rec.onstop = res));
     rec.start(1000);
-    v.ontimeupdate = () => { const p = Math.min(99, Math.round((v.currentTime / dur) * 100)); $('.bar i', wrap).style.width = p + '%'; $('.pct', wrap).textContent = p + '%'; };
+    v.ontimeupdate = () => { ph.pct = Math.min(99, Math.round((v.currentTime / dur) * 100)); onProgress(); };
     v.onended = () => rec.state !== 'inactive' && rec.stop();
-    await done; ac.close();
-    if (cancelled) { cleanup(); return null; }
+    await done;
+    if (ph.cancelled) { cleanup(); return null; }
     const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
     const blob = new Blob(chunks, { type: mime.split(';')[0] });
     cleanup();
@@ -1118,6 +1117,22 @@ async function shrinkVideo(file) {
     return new File([blob], file.name.replace(/\.[^.]+$/, '') + '-small.' + ext, { type: blob.type });
   } catch (ex) { cleanup(); throw ex; }
 }
+
+const shrinking = () => E?.media.find((m) => m.shrinking);
+// Update progress bars + the save button without re-rendering (so typing isn't interrupted)
+function updShrink() {
+  const m = shrinking(); if (!m) return;
+  const ov = $('#overlay');
+  const bar = $('.mitem.shrinking .bar i', ov); if (bar) bar.style.width = m.pct + '%';
+  const t = $('.mitem.shrinking .spct', ov); if (t) t.textContent = m.pct + '%';
+  const sb = $('#editor [type=submit]', ov); if (sb) sb.textContent = saveLabel();
+}
+const saveLabel = () => {
+  const m = shrinking();
+  if (E.saving) return 'Saving…';
+  if (m) return E.autoSave ? `Will save when video is ready… ${m.pct}%` : `Save (video is shrinking ${m.pct}%)`;
+  return E.id ? 'Save changes' : 'Add to calendar';
+};
 
 async function addFiles(list) {
   const files = [...list];
@@ -1127,7 +1142,23 @@ async function addFiles(list) {
     if (f.size > MAX_BYTES) {
       if (want !== 'video/') { toast(`${f.name} is ${mb(f.size)}. Images must be under ${mb(MAX_BYTES)}.`, 'err'); continue; }
       if (!(await confirmModal('This video is too big to upload', `${f.name} is ${mb(f.size)} and the limit is ${mb(MAX_BYTES)}. We can make it smaller automatically (the quality stays good for Instagram, TikTok and Facebook). It takes about as long as the video.`, 'Make it smaller'))) continue;
-      try { f = await shrinkVideo(f); if (!f) continue; toast(`Done. Now ${mb(f.size)}`); } catch (ex) { toast(ex.message, 'err'); continue; }
+      if (E.type !== 'carousel' && E.media.length >= 1) break;
+      const ed = E, ph = { shrinking: true, kind: 'video', name: f.name, size: f.size, pct: 0 };
+      E.media.push(ph); rerenderEditor();
+      shrinkVideo(f, ph, updShrink).then((nf) => {
+        if (E !== ed) return;
+        const i = E.media.indexOf(ph);
+        if (!nf) { if (i >= 0) E.media.splice(i, 1); E.autoSave = false; rerenderEditor(); return; }
+        if (i < 0) return;
+        E.media[i] = { file: nf, kind: 'video', preview: URL.createObjectURL(nf) }; E.dirty = true;
+        toast(`Video ready. Now ${mb(nf.size)}`); rerenderEditor();
+        if (E.autoSave) { E.autoSave = false; saveEditor(); }
+      }).catch((ex) => {
+        if (E !== ed) return;
+        const i = E.media.indexOf(ph); if (i >= 0) E.media.splice(i, 1);
+        E.autoSave = false; rerenderEditor(); toast(ex.message, 'err');
+      });
+      continue;
     }
     if (E.type !== 'carousel' && E.media.length >= 1) break;
     if (E.type === 'carousel' && E.media.length >= 10) { toast('A carousel can have up to 10 images', 'err'); break; }
@@ -1162,6 +1193,7 @@ async function saveEditor() {
   const err = $('#ed-err');
   const fail = (m) => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
   err.hidden = true;
+  if (shrinking()) { E.autoSave = true; rerenderEditor(); toast('Okay. It will save as soon as the video is ready.'); return; }
   if (!E.date) return fail('Please choose a post date.');
   const n = E.media.length;
   if (E.type === 'carousel' && n < 2) return fail('A carousel needs at least 2 images.');
@@ -1440,10 +1472,10 @@ document.addEventListener('click', async (e) => {
         }
         break;
       }
-      case 'close-edit': closeOverlay(`#/admin/${r.cid}`); break;
+      case 'close-edit': E?.media.forEach((m) => m.cancel?.()); closeOverlay(`#/admin/${r.cid}`); break;
       case 'ed-type': E.type = el.dataset.v; E.media = []; E.dirty = true; rerenderEditor(); break;
       case 'm-up': case 'm-down': { const i = +el.dataset.i, j = act === 'm-up' ? i - 1 : i + 1; [E.media[i], E.media[j]] = [E.media[j], E.media[i]]; E.dirty = true; rerenderEditor(); break; }
-      case 'm-del': { const [m] = E.media.splice(+el.dataset.i, 1); if (m.existing) E.removed.push(m); E.dirty = true; rerenderEditor(); break; }
+      case 'm-del': { const [m] = E.media.splice(+el.dataset.i, 1); m.cancel?.(); if (m.existing) E.removed.push(m); E.dirty = true; rerenderEditor(); break; }
       case 'ed-del': await deletePost(E.id, E.cid); break;
     }
   } catch (ex) { toast(ex.message || 'Something went wrong', 'err'); }
