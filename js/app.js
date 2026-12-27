@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { icon } from './icons.js';
 import { brand, SOC, socialUrl } from './brand.js';
-import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText, lnow, fmtTime, hhmm } from './util.js';
+import { esc, ymd, parseYmd, addDays, mondayOf, MONTHS, MON3, DOW, slug, uid, extOf, fmtBytes, genPassword, copyText, lnow, fmtTime, hhmm, setTz, tzLabel } from './util.js';
 
 /* ====================== constants ====================== */
 const TYPES = {
@@ -10,11 +10,10 @@ const TYPES = {
   carousel: { label: 'Carousel', plural: 'Carousels', icon: 'gallery-horizontal', hint: '2 to 10 images, in order' },
 };
 const CAPS = [
-  ['caption_instagram', 'Instagram caption', 'Instagram'],
   ['caption_tiktok', 'TikTok caption', 'TikTok'],
+  ['caption_instagram', 'Instagram caption', 'Instagram'],
   ['caption_facebook', 'YouTube caption', 'YouTube'],
   ['caption_pinned', 'Pinned comment', 'Pinned comment'],
-  ['hashtags', 'Hashtags', 'Hashtags'],
 ];
 // Supabase's per-file cap on the current plan is 50 MB (raise it in Supabase > Storage > Settings on a paid plan, then raise this too)
 const MAX_BYTES = 48 * 1024 * 1024;
@@ -29,7 +28,7 @@ const S = {
   filter: 'all',
   weekStart: mondayOf(now0),
   month: { y: now0.getFullYear(), m: now0.getMonth() },
-  tab: 'week',
+  tab: 'todo',
   clients: [],
   admins: [],
   allPosts: [],
@@ -231,6 +230,7 @@ async function loadIdentity() {
   if (c.length) {
     S.role = 'client';
     S.client = c[0];
+    setTz(S.client.tz); S.weekStart = mondayOf(lnow()); S.month = { y: lnow().getFullYear(), m: lnow().getMonth() }; S.selDate = ymd(lnow());
     // comfort settings are saved on the account, so the age question is asked once, on any device
     if (S.client.pref_size) setPrefs({ age: S.client.pref_age ? +S.client.pref_age : undefined, size: S.client.pref_size }, false);
     const pf = getPrefs(); if (pf?.size) applySize(pf.size);
@@ -369,11 +369,10 @@ function shell(r) {
         ['#/account', 'settings', 'Account', r.name === 'account', ''],
       ].map(([href, ic, label, on]) => `<a class="nav-item ${on ? 'on' : ''}" href="${href}" title="${label}">${icon(ic, 18)}<span>${label}</span></a>`)
     : [
-        ['week', 'all', 'sun', 'Today', S.tab === 'week' && S.filter === 'all' && r.name !== 'account'],
-        ['month', 'all', 'calendar-days', 'Calendar', S.tab === 'month' && S.filter === 'all' && r.name !== 'account'],
-        ['week', 'reel', 'video', 'Reels', S.filter === 'reel' && r.name !== 'account'],
-        ['week', 'post', 'image', 'Posts', S.filter === 'post' && r.name !== 'account'],
-        ['week', 'carousel', 'gallery-horizontal', 'Carousels', S.filter === 'carousel' && r.name !== 'account'],
+        ['todo', 'all', 'sun', 'To post', S.tab === 'todo' && r.name !== 'account'],
+        ['done', 'all', 'circle-check', 'Posted', S.tab === 'done' && r.name !== 'account'],
+        ['week', 'all', 'calendar', 'This week', S.tab === 'week' && r.name !== 'account'],
+        ['month', 'all', 'calendar-days', 'Calendar', S.tab === 'month' && r.name !== 'account'],
       ].map(([tab, f, ic, label, on]) => `<a class="nav-item ${on ? 'on' : ''}" href="#/" data-act="view" data-tab="${tab}" data-f="${f}" title="${label}">${icon(ic, 18)}<span>${label}</span></a>`)
         .concat([`<a class="nav-item ${r.name === 'account' ? 'on' : ''}" href="#/account" title="Account">${icon('settings', 18)}<span>Account</span></a>`]);
 
@@ -429,6 +428,7 @@ async function _render() {
     if (!S.adminPosts[r.cid]) { try { await loadAdminPosts(r.cid); } catch (e) { toast(e.message, 'err'); } if (seq !== renderSeq) return; }
   }
 
+  setTz((S.role === 'client' ? S.client : r.cid ? S.clients.find((x) => x.id === r.cid) : null)?.tz);
   // Update the page in place (only the parts that changed) so nothing flashes
   const html = shell(r);
   let sh = $('.shell');
@@ -583,11 +583,40 @@ function monthGrid({ y, m, posts, selDate, act, chip }) {
 
 const legend = () => `<div class="legend">${Object.entries(TYPES).map(([k, v]) => `<span>${ttile(k, 11)}${v.label}</span>`).join('')}<span><i class="ttile ok">${icon('check', 11)}</i>Posted</span></div>`;
 
+const tabsBar = () => {
+  const n = S.posts.filter((p) => p.status !== 'posted' && p.scheduled_date <= todayStr()).length;
+  return `<div class="seg wide tabsbar">${[['todo', 'To post'], ['done', 'Posted'], ['week', 'Week'], ['month', 'Month']].map(([k, l]) => `<button class="${S.tab === k ? 'on' : ''}" data-act="tab" data-v="${k}">${l}${k === 'todo' && n ? `<em class="tcount">${n}</em>` : ''}</button>`).join('')}</div>`;
+};
+const byTime = (a, b) => hhmm(a.post_time).localeCompare(hhmm(b.post_time));
+function viewLists(list, chips) {
+  const t = todayStr(), n = lnow();
+  const todo = list.filter((p) => p.status !== 'posted');
+  const sec = (title, items, cls = '') => items.length ? `<div class="tsec ${cls}"><div class="tsec-h"><h3>${title}</h3><span class="muted">${items.length}</span></div><div class="cards">${items.map(postCard).join('')}</div></div>` : '';
+  let body, sub;
+  if (S.tab === 'todo') {
+    const today = todo.filter((p) => p.scheduled_date === t).sort(byTime);
+    const late = todo.filter((p) => p.scheduled_date < t).sort((x, y) => x.scheduled_date.localeCompare(y.scheduled_date) || byTime(x, y));
+    const soon = todo.filter((p) => p.scheduled_date > t).sort((x, y) => x.scheduled_date.localeCompare(y.scheduled_date) || byTime(x, y));
+    sub = today.length + late.length ? `${today.length + late.length} waiting to be posted` : 'Nothing waiting right now';
+    body = sec('Today', today, 'is-today') + sec('Still to post', late, 'late') + sec('Coming up this week', soon)
+      || `<div class="empty">${icon('party-popper', 28)}<h3>You’re all caught up</h3><p class="muted">Everything is posted. New content appears here as soon as your team adds it.</p></div>`;
+    if (!today.length && (late.length || soon.length)) body = `<p class="muted nothing-today">${icon('circle-check', 15)}Nothing due today.</p>` + body;
+  } else {
+    const done = list.filter((p) => p.status === 'posted').sort((x, y) => y.scheduled_date.localeCompare(x.scheduled_date) || byTime(y, x));
+    sub = `${done.length} posted so far`;
+    const by = {}; done.forEach((p) => (by[p.scheduled_date] ||= []).push(p));
+    body = Object.keys(by).map((k) => `<div class="tsec"><div class="tsec-h"><h3>${longDate(k)}</h3></div><div class="cards">${by[k].map(postCard).join('')}</div></div>`).join('')
+      || `<div class="empty">${icon('circle-check', 28)}<h3>Nothing posted yet</h3><p class="muted">Posted content will be listed here.</p></div>`;
+  }
+  const head = `<div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[n.getMonth()]}</small><b>${n.getDate()}</b></div><div><h2>${S.tab === 'todo' ? 'To post' : 'Posted'}</h2><p class="muted">${sub}</p></div></div></div>`;
+  return `<div class="home"><section class="card calcard">${tabsBar()}${head}${chips}<div class="tlists">${body}</div></section></div>`;
+}
+
 function calTool({ badgeDate, title, sub, act }) {
   const d = badgeDate;
   return `<div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[d.getMonth()]}</small><b>${d.getDate()}</b></div><div><h2>${title}</h2><p class="muted">${sub}</p></div></div>
     <div class="ctools"><div class="navgrp"><button class="icon-btn sm" data-act="${act}-prev" aria-label="Previous">${icon('chevron-left', 17)}</button><button data-act="cal-today">Today</button><button class="icon-btn sm" data-act="${act}-next" aria-label="Next">${icon('chevron-right', 17)}</button></div>
-    <div class="seg sm"><button class="${S.tab === 'week' ? 'on' : ''}" data-act="tab" data-v="week">Week</button><button class="${S.tab === 'month' ? 'on' : ''}" data-act="tab" data-v="month">Month</button></div></div></div>`;
+    </div></div>`;
 }
 
 function viewHome() {
@@ -599,6 +628,7 @@ function viewHome() {
   const counts = { all: S.posts.length };
   Object.keys(TYPES).forEach((k) => (counts[k] = S.posts.filter((p) => p.type === k).length));
   const chips = `<div class="chips-row">${[['all', 'All', 'sparkles'], ...Object.entries(TYPES).map(([k, v]) => [k, v.plural, v.icon])].map(([k, l, ic]) => `<button class="fchip ${S.filter === k ? 'on' : ''}" data-act="filter" data-v="${k}">${icon(ic, 14)}${l}<em>${counts[k]}</em></button>`).join('')}</div>`;
+  if (S.tab === 'todo' || S.tab === 'done') return viewLists(list, chips);
   let head, body;
   if (S.tab === 'week') {
     const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
@@ -624,15 +654,17 @@ function viewHome() {
     body = monthGrid({ y, m, posts: list, selDate: sel, act: 'cal', chip: (p) => evChip(p, `data-act="open" data-id="${p.id}"`) }) + legend()
       + `<div class="agenda"><div class="eyebrow">${longDate(sel)}</div>${items.length ? `<div class="cards">${items.map(postCard).join('')}</div>` : '<p class="muted">Nothing scheduled for this day.</p>'}</div>`;
   }
-  return `<div class="home"><section class="card calcard">${head}${chips}${body}</section></div>`;
+  return `<div class="home"><section class="card calcard">${tabsBar()}${head}${chips}${body}</section></div>`;
 }
 
 /* ====================== client: detail ====================== */
 const plat = (k) => SOC.find((s) => s[2] === k);
 function captionRows(p) {
   const rows = CAPS.filter(([k]) => (p[k] || '').trim());
-  if (!rows.length) return '<p class="muted">No captions were added for this one.</p>';
-  return rows.map(([k, label]) => {
+  const ttl = (p.title || '').trim();
+  if (!rows.length && !ttl) return '<p class="muted">No captions were added for this one.</p>';
+  const titleRow = ttl ? `<div class="cap"><div class="cap-head"><span class="cap-title"><i class="cap-ic">${icon('pencil', 16)}</i><b>Title</b></span><button class="btn sm cp" data-act="copy" data-k="title" data-label="Title">${icon('copy', 15)}Copy</button></div><div class="cap-text">${esc(ttl)}</div></div>` : '';
+  return titleRow + rows.map(([k, label]) => {
     const pl = plat(k);
     const head = pl ? `<span class="cap-title">${brand(pl[0], 20)}<b>${pl[1]}</b></span>` : `<span class="cap-title"><i class="cap-ic">${icon(k === 'hashtags' ? 'hash' : 'pin', 16)}</i><b>${label}</b></span>`;
     const open = pl ? `<a class="btn sm open-plat" href="${esc(socialUrl(pl[0], S.client?.[pl[3]]))}" target="_blank" rel="noopener noreferrer" data-plat="${pl[0]}">${icon('external-link', 13)}Open ${pl[1]}</a>` : '';
@@ -674,7 +706,7 @@ function viewDetail(pid) {
       <div class="d-media">${viewer}</div>
       <div class="d-info">
         <h2>${esc(p.title || TYPES[p.type].label)}</h2>
-        <div class="when">${icon('clock', 17)}<span>Post on <b>${longDate(p.scheduled_date)}</b> at <b>${fmtTime(p.post_time)}</b> <small>(UK time)</small></span></div>
+        <div class="when">${icon('clock', 17)}<span>Post on <b>${longDate(p.scheduled_date)}</b> at <b>${fmtTime(p.post_time)}</b> <small>(${tzLabel()})</small></span></div>
         ${actionsHtml(p, media)}
         ${p.notes ? `<div class="note">${icon('info', 17)}<p>${esc(p.notes)}</p></div>` : ''}
         <h3 class="h-sec">Captions</h3>
@@ -761,7 +793,7 @@ async function enterPreview(cid) {
   const { visible, locked } = splitForCustomer(S.adminPosts[cid] || []);
   S.stash = { role: S.role, client: S.client, posts: S.posts, locked: S.locked, filter: S.filter, tab: S.tab, size: S.size, cid };
   S.preview = cid; S.role = 'client'; S.client = c; S.posts = visible; S.locked = locked;
-  S.tab = 'week'; S.filter = 'all'; S.weekStart = mondayOf(lnow());
+  S.tab = 'todo'; S.filter = 'all'; setTz(c.tz); S.weekStart = mondayOf(lnow());
   lastMain = ''; location.hash = '#/'; render();
 }
 function exitPreview() {
@@ -775,6 +807,21 @@ function syncPvBar() {
   if (!S.preview) { el?.remove(); return; }
   if (!el) { el = document.createElement('div'); el.className = 'pvbar'; document.body.appendChild(el); }
   el.innerHTML = `<span>${icon('eye', 15)}Preview: <b>${esc(S.client?.business_name || '')}</b> <em>· what the customer sees</em></span><button class="btn sm" data-act="exit-preview">Exit preview</button>`;
+}
+
+// The customer copied a caption. Two platform captions copied = they are posting it, so we mark it posted for them.
+async function logCopy(p, k) {
+  if (S.role !== 'client' || S.preview || p.status === 'posted') return false;
+  try {
+    const r = await api.rpc('log_copy', { p_post_id: p.id, p_field: k });
+    if (r === 'posted') {
+      p.status = 'posted'; p.posted_at = new Date().toISOString(); S.celebrate = p.id; S.justDownloaded = null;
+      $('.askbar')?.remove();
+      toast('Marked as posted for you. Well done!');
+      render(); return true;
+    }
+  } catch {}
+  return false;
 }
 
 async function setPosted(p, posted) {
@@ -813,9 +860,9 @@ function viewAccount() {
   return `<div class="page narrow">${head}
     ${admin ? '' : `<section class="card pad"><h3>Your social accounts</h3><p class="muted">Add your links so every post can take you straight to the right app.</p>
       <form id="socials" class="stack">${socialInputs(S.client)}<p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save links</button></div></form></section>`}
-    ${admin ? '' : `<section class="card pad row-card"><div><h3>Reminder emails</h3><p class="muted">We email you when new content is added, 2 hours and 15 minutes before it’s due, and if it’s overdue (UK time).</p></div><button type="button" class="switch ${S.client?.notify !== false ? 'on' : ''}" data-act="notify" role="switch" aria-checked="${S.client?.notify !== false}"><i></i></button></section>`}
+    ${admin ? '' : `<section class="card pad row-card"><div><h3>Reminder emails</h3><p class="muted">We email you when new content is added, 2 hours and 15 minutes before it’s due, and if it’s overdue. We keep reminding you until it’s posted, for up to 7 days.</p></div><button type="button" class="switch ${S.client?.notify !== false ? 'on' : ''}" data-act="notify" role="switch" aria-checked="${S.client?.notify !== false}"><i></i></button></section>`}
     ${sizeToggle()}
-    <section class="card pad row-card"><div><h3>Click sounds</h3><p class="muted">A soft tick when you tap a button.</p></div><button type="button" class="switch ${soundOn() ? 'on' : ''}" data-act="sound" role="switch" aria-checked="${soundOn()}"><i></i></button></section>
+    <section class="card pad row-card"><div><h3>Click sounds</h3><p class="muted">A soft, gentle chime when you tap a button.</p></div><button type="button" class="switch ${soundOn() ? 'on' : ''}" data-act="sound" role="switch" aria-checked="${soundOn()}"><i></i></button></section>
     <section class="card pad"><h3>${admin ? 'Profile and login' : 'Change password'}</h3>
     <form id="acct" class="stack">
       ${admin ? `<label class="field"><span>Name</span><input name="name" value="${esc(me?.name || '')}" placeholder="Your name" /></label><label class="field"><span>Email</span><input name="email" type="email" value="${esc(S.user?.email || '')}" required /></label>` : ''}
@@ -1000,7 +1047,7 @@ function viewAdminClient(cid) {
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
     <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${chatChip(c)}${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
-      <div class="row gap"><button class="btn" data-act="pin" data-cid="${cid}">${icon('pin', 15)}${S.meta?.[cid]?.pinned ? 'Unpin' : 'Pin to top'}</button><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
+      <div class="row gap"><button class="btn" data-act="pin" data-cid="${cid}">${icon('pin', 15)}${S.meta?.[cid]?.pinned ? 'Unpin' : 'Pin to top'}</button><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="client-settings">${icon('settings', 15)}Settings</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
         <div class="ctool"><div class="cdate"><div class="dbadge"><small>${MON3[bd.getMonth()]}</small><b>${bd.getDate()}</b></div><div><h2>${MONTHS[m]} ${y}</h2><p class="muted">${n} ${n === 1 ? 'item' : 'items'} scheduled</p></div></div>
@@ -1014,12 +1061,18 @@ function viewAdminClient(cid) {
 }
 
 /* ====================== admin: editor ====================== */
+// default post time for new content: 1st item of a day gets the 1st slot, the 2nd gets the 2nd slot
+function slotTime(cid, date) {
+  const c = S.clients.find((x) => x.id === cid);
+  const n = (S.adminPosts[cid] || []).filter((p) => p.scheduled_date === date).length;
+  return c?.videos_per_day === 2 && n >= 1 ? hhmm(c.time2 || '21:00') : hhmm(c?.time1 || '09:00');
+}
 function initEditor(r) {
   const key = `${r.cid}/${r.pid}`;
   if (E && E.key === key) return;
   const posts = S.adminPosts[r.cid] || [];
   if (r.pid === 'new') {
-    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), time: '10:00', hidden: false, title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
+    E = { key, cid: r.cid, id: null, type: r.q.get('type') || 'reel', date: r.q.get('date') || todayStr(), time: slotTime(r.cid, r.q.get('date') || todayStr()), hidden: false, title: '', notes: '', media: [], removed: [], thumbs: [], dirty: false, saving: false, prog: null };
     CAPS.forEach(([k]) => (E[k] = ''));
   } else {
     const p = posts.find((x) => x.id === r.pid);
@@ -1048,7 +1101,7 @@ function viewEditor(r) {
     <form class="sheet-body ed" id="editor" autocomplete="off">
       <div class="seg wide">${Object.entries(TYPES).map(([k, v]) => `<button type="button" class="${E.type === k ? 'on' : ''}" data-act="ed-type" data-v="${k}" ${E.id ? 'disabled' : ''}>${icon(v.icon, 16)}${v.label}</button>`).join('')}</div>
       <div class="grid2"><label class="field"><span>Post date</span><input type="date" data-f="date" value="${E.date}" required /></label>
-        <label class="field"><span>Post time <small>(UK time)</small></span><input type="time" data-f="time" value="${E.time}" required /></label></div>
+        <label class="field"><span>Post time <small>(${tzLabel()})</small></span><input type="time" data-f="time" value="${E.time}" required /></label></div>
       <div class="hide-row"><div><b>${icon('eye-off', 15)}Hide from client</b><small class="muted">Only you can see it (faded). The client won’t see it or get emails for it.</small></div><button type="button" class="switch ${E.hidden ? 'on' : ''}" data-act="e-hide" role="switch" aria-checked="${!!E.hidden}"><i></i></button></div>
       <div class="grid2" style="grid-template-columns:1fr">
         <label class="field"><span>Title <small>(only the client sees this)</small></span><input data-f="title" value="${esc(E.title)}" placeholder="e.g. Spring offer" /></label></div>
@@ -1331,10 +1384,17 @@ function tick() {
   try {
     AC ||= new (window.AudioContext || window.webkitAudioContext)();
     if (AC.state === 'suspended') AC.resume();
-    const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
-    o.type = 'sine'; o.frequency.setValueAtTime(1500, t); o.frequency.exponentialRampToValueAtTime(920, t + 0.07);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.06, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
-    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + 0.12);
+    // a soft, warm two-note chime (G5 then C6) through a gentle low-pass, very quiet and short
+    const t = AC.currentTime, lp = AC.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 3600; lp.connect(AC.destination);
+    [[784, 0, 0.05], [1046.5, 0.06, 0.04]].forEach(([f, d, vol]) => {
+      const o = AC.createOscillator(), g = AC.createGain(), o2 = AC.createOscillator(), g2 = AC.createGain();
+      o.type = 'sine'; o.frequency.value = f; o2.type = 'sine'; o2.frequency.value = f * 2;
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(vol, t + d + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.26);
+      g2.gain.setValueAtTime(0.0001, t + d); g2.gain.exponentialRampToValueAtTime(vol * 0.18, t + d + 0.006); g2.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.12);
+      o.connect(g); g.connect(lp); o2.connect(g2); g2.connect(lp);
+      o.start(t + d); o.stop(t + d + 0.3); o2.start(t + d); o2.stop(t + d + 0.15);
+    });
   } catch {}
 }
 document.addEventListener('pointerdown', (e) => { const b = e.target.closest('button, a, [data-act], .mcell, label.photo'); if (b && !b.disabled) tick(); }, true);
@@ -1375,7 +1435,7 @@ document.addEventListener('click', async (e) => {
       case 'close': closeOverlay('#/'); break;
       case 'copy': {
         const p = S.posts.find((x) => x.id === r.pid);
-        if (await copyText(p[el.dataset.k])) { toast(`${el.dataset.label} copied`); el.innerHTML = icon('check', 15) + 'Copied'; el.classList.add('ok'); setTimeout(() => askPosted(p), 1400); setTimeout(() => { el.innerHTML = icon('copy', 15) + 'Copy'; el.classList.remove('ok'); }, 1600); }
+        if (await copyText(p[el.dataset.k])) { toast(`${el.dataset.label} copied`); el.innerHTML = icon('check', 15) + 'Copied'; el.classList.add('ok'); logCopy(p, el.dataset.k).then((auto) => { if (!auto) setTimeout(() => askPosted(p), 1000); }); setTimeout(() => { el.innerHTML = icon('copy', 15) + 'Copy'; el.classList.remove('ok'); }, 1600); }
         else toast('Could not copy. Please select the text and copy it manually.', 'err');
         break;
       }
@@ -1454,6 +1514,21 @@ document.addEventListener('click', async (e) => {
           onSubmit: async (v, close) => { await api.adminApi('reset_password', { client_id: cid, password: v.password }); close(); await copyText(v.password); toast('Password updated and saved'); await loadAdminOverview(); render(); } });
         break;
       }
+      case 'client-settings': {
+        const c = S.clients.find((x) => x.id === r.cid);
+        const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
+        modal({ title: `Settings · ${c.business_name}`, submit: 'Save settings', body: `
+          <label class="field"><span>Country / time zone</span><select name="tz">${opt('Europe/London', 'United Kingdom (UK time)', c.tz)}${opt('Asia/Karachi', 'Pakistan (Pakistan time)', c.tz)}</select></label>
+          <label class="field"><span>Videos per day</span><select name="vpd">${opt(1, '1 video a day', c.videos_per_day)}${opt(2, '2 videos a day', c.videos_per_day)}</select></label>
+          <div class="grid2"><label class="field"><span>First video time</span><input type="time" name="time1" value="${hhmm(c.time1 || '09:00')}" required /></label>
+          <label class="field"><span>Second video time</span><input type="time" name="time2" value="${hhmm(c.time2 || '21:00')}" required /></label></div>
+          <p class="muted" style="margin:-4px 0 12px;font-size:.84rem">New uploads pick these times automatically (first of the day = first time, second = second time). You can still change a time on any post. Content that is already added keeps its time. The second time is only used when 2 videos a day is selected.</p>
+          <label class="field"><span>Reminder emails to this client</span><select name="remind">${opt('1', 'On', c.remind === false ? '0' : '1')}${opt('0', 'Off (e.g. weekly trial, no login given)', c.remind === false ? '0' : '1')}</select></label>`,
+          onSubmit: async (v, close) => {
+            await api.update('clients', `id=eq.${c.id}`, { tz: v.tz, videos_per_day: +v.vpd, time1: v.time1, time2: v.time2, remind: v.remind === '1' });
+            await loadAdminOverview(); close(); toast('Settings saved'); render(); } });
+        break;
+      }
       case 'rename': {
         const c = S.clients.find((x) => x.id === r.cid);
         modal({ title: 'Edit client', submit: 'Save', body: `<label class="field"><span>Business name</span><input name="business_name" required value="${esc(c.business_name)}" /></label><label class="field"><span>Login email</span><input name="email" type="email" required value="${esc(c.contact_email || '')}" /></label><h4 class="mh">Social accounts</h4>${socialInputs(c)}${chatFields(S.meta?.[c.id])}`,
@@ -1481,7 +1556,12 @@ document.addEventListener('click', async (e) => {
   } catch (ex) { toast(ex.message || 'Something went wrong', 'err'); }
 });
 
-document.addEventListener('input', (e) => { const f = e.target.dataset?.f; if (f && E) E[f] = e.target.value; });
+document.addEventListener('input', (e) => {
+  const f = e.target.dataset?.f; if (!f || !E) return;
+  E[f] = e.target.value;
+  if (f === 'time') E.timeTouched = true;
+  if (f === 'date' && !E.id && !E.timeTouched && E.date) { E.time = slotTime(E.cid, E.date); const ti = $('input[data-f=time]'); if (ti) ti.value = E.time; }
+});
 document.addEventListener('change', (e) => { if (e.target.id === 'files' && E) { addFiles(e.target.files); e.target.value = ''; } });
 document.addEventListener('submit', (e) => { if (e.target.id === 'editor') { e.preventDefault(); if (!E.saving) saveEditor(); } });
 ['dragover', 'dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {

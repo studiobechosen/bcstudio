@@ -786,3 +786,14 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .mitem.shrinking .bar { height: 6px; border-radius: 99px; background: #e8e8e3; overflow: hidden; }
 .mitem.shrinking .bar i { display: block; height: 100%; width: 0; background: #0b4f4a; transition: width .4s linear; }
 .mitem.shrinking .mprev { opacity: .6; }
+
+/* ===== v13: customer tabs ===== */
+.tabsbar { margin: 4px 0 14px; width: 100%; }
+.tabsbar button { padding: 0 6px; gap: 6px; }
+.tcount { font-style: normal; background: #c9356b; color: #fff; border-radius: 99px; font-size: .72rem; min-width: 19px; height: 19px; display: inline-grid; place-items: center; padding: 0 5px; }
+.tlists { display: grid; gap: 18px; margin-top: 6px; }
+.tsec-h { display: flex; align-items: baseline; justify-content: space-between; margin: 0 2px 8px; }
+.tsec-h h3 { margin: 0; font-size: 1rem; }
+.tsec.is-today .tsec-h h3 { color: #0b4f4a; }
+.tsec.late .tsec-h h3 { color: #b4531a; }
+.nothing-today { display: flex; align-items: center; gap: 7px; margin: 0; padding: 4px 2px; }

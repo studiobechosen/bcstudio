@@ -1,5 +1,5 @@
 // Be Chosen Studio – email engine (Resend).
-//  • POST {action:"run"} with header x-notify-secret  -> called every 5 min by pg_cron: sends new-content, 2h, 15min and overdue emails (UK time)
+//  • POST {action:"run"} with header x-notify-secret  -> called every 5 min by pg_cron: sends new-content, 2h, 15min, daily overdue (max 7 days) emails and weekly nudges, in each client's own time zone
 //  • POST {action:"forgot", email, origin}              -> public: sends a password-reset link
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -19,10 +19,13 @@ const TEAL = "#0B4F4A";
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 const LABEL: Record<string, string> = { reel: "Reel", post: "Post", carousel: "Carousel" };
 
-const fmtWhen = (due: string) => {
+// Business WhatsApp number shown in the "need help?" emails (set env WHATSAPP_NUMBER or edit here)
+const WHATSAPP = Deno.env.get("WHATSAPP_NUMBER") || "";
+const tzName = (tz: string) => (tz === "Asia/Karachi" ? "Pakistan time" : "UK time");
+const fmtWhen = (due: string, tz = "Europe/London") => {
   const d = new Date(due);
-  const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long" }).format(d);
-  const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "numeric", minute: "2-digit", hour12: true }).format(d).replace(/\s/g, "").toLowerCase();
+  const day = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(d);
+  const time = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(d).replace(/\s/g, "").toLowerCase();
   return { day, time };
 };
 
@@ -38,7 +41,7 @@ function layout(opts: { preheader: string; heading: string; body: string; button
 <h1 style="font-size:21px;line-height:1.3;margin:0 0 12px;color:#111">${opts.heading}</h1>
 <div style="font-size:15px;line-height:1.6;color:#374151">${opts.body}</div>${btn}
 </td></tr></table>
-<p style="font-size:12px;color:#9ca3af;margin:16px 0 0;max-width:520px;line-height:1.5">${opts.foot ?? "You get these emails because Be Chosen Studio manages your social media. All times are UK time. You can switch reminders off in the app under Account."}</p>
+<p style="font-size:12px;color:#9ca3af;margin:16px 0 0;max-width:520px;line-height:1.5">${opts.foot ?? "You get these emails because Be Chosen Studio manages your social media. You can switch reminders off in the app under Account."}</p>
 </td></tr></table></body></html>`;
 }
 
@@ -54,13 +57,31 @@ async function send(to: string, subject: string, html: string) {
 }
 
 const itemLine = (r: any) => {
-  const w = fmtWhen(r.due);
-  return `<div style="border:1px solid #e6e6e1;border-radius:12px;padding:12px 14px;margin:10px 0"><div style="font-weight:600;color:#111">${esc(r.title || LABEL[r.type])}</div><div style="font-size:13px;color:#6b7280;margin-top:3px">${LABEL[r.type] ?? ""} · ${esc(w.day)} at <b>${esc(w.time)}</b> (UK time)</div></div>`;
+  const w = fmtWhen(r.due, r.tz);
+  return `<div style="border:1px solid #e6e6e1;border-radius:12px;padding:12px 14px;margin:10px 0"><div style="font-weight:600;color:#111">${esc(r.title || LABEL[r.type])}</div><div style="font-size:13px;color:#6b7280;margin-top:3px">${LABEL[r.type] ?? ""} · ${esc(w.day)} at <b>${esc(w.time)}</b> (${tzName(r.tz)})</div></div>`;
 };
+
+function nudgeEmail(c: any) {
+  const n = c.waiting || 0;
+  const help = WHATSAPP
+    ? `<p style="margin:14px 0 0">Need your login or any help? Message us on WhatsApp: <b>${esc(WHATSAPP)}</b>.</p>`
+    : `<p style="margin:14px 0 0">Need your login or any help? Just reply to this email or contact your Be Chosen Studio team.</p>`;
+  return {
+    subject: "Your content is ready and waiting for you",
+    html: layout({
+      preheader: "Your content is ready in your app", heading: "Your content is ready",
+      body: `<p style="margin:0 0 6px">Hi ${esc(c.business_name)},</p><p style="margin:0">${n > 1 ? `You have <b>${n} pieces of content</b> ready` : "Your content is ready"} in your Be Chosen Studio app, but nothing has been posted yet. Please open the app, download it and post it. It only takes a minute.</p>${help}`,
+      button: ["Open my content", APP_URL],
+      foot: "You’ll get this reminder once a week while content is waiting. It stops as soon as you post something.",
+    }),
+  };
+}
 
 function buildEmail(kind: string, rows: any[]) {
   const r = rows[0];
-  const w = fmtWhen(r.due);
+  const w = fmtWhen(r.due, r.tz);
+  const dayN = /^od\d$/.test(kind) ? Number(kind.slice(2)) : 0;
+  if (dayN) kind = "overdue";
   const name = esc(r.business_name);
   if (kind === "new") {
     const n = rows.length;
@@ -78,7 +99,7 @@ function buildEmail(kind: string, rows: any[]) {
   const lead = {
     r2h: `Your ${LABEL[r.type]?.toLowerCase()} is due to be posted today at <b>${esc(w.time)}</b>. Download it and copy the caption now so you’re ready.`,
     r15m: `Your ${LABEL[r.type]?.toLowerCase()} should go live at <b>${esc(w.time)}</b>, that’s in about 15 minutes. Open the app, download and copy the caption.`,
-    overdue: `This ${LABEL[r.type]?.toLowerCase()} was due on ${esc(w.day)} at <b>${esc(w.time)}</b> and hasn’t been marked as posted. If you already posted it, just open the app and tap <b>Mark as posted</b> so we stop reminding you.`,
+    overdue: `This ${LABEL[r.type]?.toLowerCase()} was due on ${esc(w.day)} at <b>${esc(w.time)}</b> and hasn’t been marked as posted. If you already posted it, just open the app and tap <b>Mark as posted</b> so we stop reminding you.${dayN ? ` We’ll keep a gentle reminder going for up to 7 days.` : ""}`,
   }[kind]!;
   return {
     subject: { r2h: `In 2 hours: ${r.title || LABEL[r.type]}`, r15m: `In 15 minutes: ${r.title || LABEL[r.type]}`, overdue: `Overdue: ${r.title || LABEL[r.type]}` }[kind]!,
@@ -139,7 +160,20 @@ Deno.serve(async (req: Request) => {
           await sleep(600);
         } catch (e) { failed.push(`${key}: ${(e as Error).message}`); }
       }
-      return json({ ok: true, queued: groups.size, sent, failed });
+      // weekly nudge for customers who never posted or copied anything
+      let nudged = 0;
+      try {
+        const { data: nq } = await admin.rpc("nudge_queue");
+        for (const c of (nq ?? []) as any[]) {
+          try {
+            const m = nudgeEmail(c);
+            await send(c.to_email, m.subject, m.html);
+            await admin.from("client_nudges").insert({ client_id: c.client_id });
+            nudged++; await sleep(600);
+          } catch (e) { failed.push(`nudge ${c.client_id}: ${(e as Error).message}`); }
+        }
+      } catch (e) { failed.push(`nudge_queue: ${(e as Error).message}`); }
+      return json({ ok: true, queued: groups.size, sent, nudged, failed });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {

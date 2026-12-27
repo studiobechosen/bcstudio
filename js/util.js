@@ -54,8 +54,11 @@ export async function copyText(text) {
   }
 }
 
-// All dates in the app are UK (Europe/London) time, wherever the phone is.
-export const lnow = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/London' }));
+// Dates follow the client's own time zone (UK or Pakistan), wherever the phone is.
+let TZ = 'Europe/London';
+export const setTz = (z) => { TZ = z || 'Europe/London'; };
+export const tzLabel = () => (TZ === 'Asia/Karachi' ? 'Pakistan time' : 'UK time');
+export const lnow = () => new Date(new Date().toLocaleString('en-US', { timeZone: TZ }));
 export const fmtTime = (t) => {
   if (!t) return '';
   const [h, m] = String(t).split(':').map(Number);
