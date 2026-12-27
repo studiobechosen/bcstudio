@@ -797,3 +797,11 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .tsec.is-today .tsec-h h3 { color: #0b4f4a; }
 .tsec.late .tsec-h h3 { color: #b4531a; }
 .nothing-today { display: flex; align-items: center; gap: 7px; margin: 0; padding: 4px 2px; }
+
+/* ===== v14: reorder clients ===== */
+.sec-btns { display: inline-flex; gap: 2px; }
+.sec-btns .icon-btn.on { background: #0b4f4a; color: #fff; }
+.mv { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; gap: 2px; }
+.mv button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: rgba(0,0,0,.05); color: #0b4f4a; cursor: pointer; }
+.mv button:hover { background: rgba(0,0,0,.1); }
+.nav-row:has(.mv) .nav-item { padding-right: 62px; }

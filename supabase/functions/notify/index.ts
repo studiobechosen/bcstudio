@@ -20,7 +20,7 @@ const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "
 const LABEL: Record<string, string> = { reel: "Reel", post: "Post", carousel: "Carousel" };
 
 // Business WhatsApp number shown in the "need help?" emails (set env WHATSAPP_NUMBER or edit here)
-const WHATSAPP = Deno.env.get("WHATSAPP_NUMBER") || "";
+const WHATSAPP = Deno.env.get("WHATSAPP_NUMBER") || "+44 7862 600769";
 const tzName = (tz: string) => (tz === "Asia/Karachi" ? "Pakistan time" : "UK time");
 const fmtWhen = (due: string, tz = "Europe/London") => {
   const d = new Date(due);

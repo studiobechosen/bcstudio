@@ -242,6 +242,9 @@ async function loadClientPosts() {
   S.posts = await api.select(`posts?${POST_SELECT}&order=scheduled_date.asc,created_at.asc`);
   try { S.locked = await api.rpc('my_locked_preview', {}); } catch { S.locked = []; }
 }
+// pinned first, then the order the team chose (sort_order), then A to Z
+const sortClients = () => S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0)
+  || (S.meta[a.id]?.sort_order ?? 1e6) - (S.meta[b.id]?.sort_order ?? 1e6) || a.business_name.localeCompare(b.business_name));
 async function loadAdminOverview() {
   const [c, p, ad, cr, mt] = await Promise.all([
     api.select('clients?select=*&order=business_name.asc'),
@@ -252,7 +255,7 @@ async function loadAdminOverview() {
   ]);
   S.clients = c; S.allPosts = p; S.admins = ad;
   S.meta = Object.fromEntries((mt || []).map((x) => [x.client_id, x]));
-  S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0) || a.business_name.localeCompare(b.business_name));
+  sortClients();
   S.creds = Object.fromEntries((cr || []).map((x) => [x.user_id, x]));
 }
 async function loadAdminPosts(cid) {
@@ -378,8 +381,8 @@ function shell(r) {
 
   let extra = '';
   if (admin) {
-    extra = `<div class="sec"><span>Clients</span><button class="icon-btn sm" data-act="new-client" aria-label="New client">${icon('plus', 15)}</button></div>
-      <div class="nav sub">${S.clients.map((c) => { const pn = !!S.meta?.[c.id]?.pinned; return `<div class="nav-row ${pn ? 'pinned' : ''}"><a class="nav-item ${r.cid === c.id ? 'on' : ''}" href="#/admin/${c.id}" title="${esc(c.business_name)}">${avatar(c.logo_path, c.business_name, 'sm')}<span>${esc(short(c.business_name, 20))}</span></a><button class="pinb" data-act="pin" data-cid="${c.id}" aria-label="${pn ? 'Unpin' : 'Pin to top'}" title="${pn ? 'Unpin' : 'Pin to top'}">${icon('pin', 14)}</button></div>`; }).join('') || '<p class="side-empty">No clients yet</p>'}</div>`;
+    extra = `<div class="sec"><span>Clients</span><span class="sec-btns"><button class="icon-btn sm ${S.reorder ? 'on' : ''}" data-act="reorder" aria-label="Reorder clients" title="${S.reorder ? 'Done' : 'Reorder clients'}">${icon(S.reorder ? 'check' : 'arrow-up-down', 15)}</button><button class="icon-btn sm" data-act="new-client" aria-label="New client">${icon('plus', 15)}</button></span></div>
+      <div class="nav sub">${S.clients.map((c) => { const pn = !!S.meta?.[c.id]?.pinned; return `<div class="nav-row ${pn ? 'pinned' : ''}"><a class="nav-item ${r.cid === c.id ? 'on' : ''}" href="#/admin/${c.id}" title="${esc(c.business_name)}">${avatar(c.logo_path, c.business_name, 'sm')}<span>${esc(short(c.business_name, 20))}</span></a>${S.reorder ? `<span class="mv"><button data-act="c-move" data-cid="${c.id}" data-d="-1" aria-label="Move up">${icon('arrow-up', 14)}</button><button data-act="c-move" data-cid="${c.id}" data-d="1" aria-label="Move down">${icon('arrow-down', 14)}</button></span>` : `<button class="pinb" data-act="pin" data-cid="${c.id}" aria-label="${pn ? 'Unpin' : 'Pin to top'}" title="${pn ? 'Unpin' : 'Pin to top'}">${icon('pin', 14)}</button>`}</div>`; }).join('') || '<p class="side-empty">No clients yet</p>'}</div>`;
   } else {
     const { total, done } = monthStats(S.posts, S.month.y, S.month.m);
     extra = `<div class="side-card"><div class="eyebrow">${MONTHS[S.month.m]}</div><div class="sc-num"><b>${done}</b> of ${total} posted</div><div class="bar sm"><i style="width:${total ? Math.round((done / total) * 100) : 0}%"></i></div></div>`;
@@ -1458,12 +1461,24 @@ document.addEventListener('click', async (e) => {
         document.body.appendChild(w); break;
       }
       case 'e-hide': E.hidden = !E.hidden; E.dirty = true; rerenderEditor(); break;
+      case 'reorder': S.reorder = !S.reorder; render(); break;
+      case 'c-move': {
+        const arr = S.clients, i = arr.findIndex((c) => c.id === el.dataset.cid), j = i + +el.dataset.d;
+        const pn = (x) => !!S.meta?.[x.id]?.pinned;
+        if (i < 0 || j < 0 || j >= arr.length || pn(arr[i]) !== pn(arr[j])) { if (i >= 0 && j >= 0 && j < arr.length) toast('Pinned clients stay above the others. Unpin to move across.'); break; }
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+        const rows = arr.map((c, k) => { S.meta[c.id] = { ...(S.meta[c.id] || { client_id: c.id }), sort_order: k }; return { client_id: c.id, sort_order: k }; });
+        render();
+        clearTimeout(window._ordT);
+        window._ordT = setTimeout(() => api.upsert('client_admin_meta', rows, 'client_id').catch((ex) => toast(ex.message, 'err')), 600);
+        break;
+      }
       case 'pin': {
         const cid = el.dataset.cid, on = !S.meta?.[cid]?.pinned;
         try {
           await api.upsert('client_admin_meta', { client_id: cid, pinned: on, updated_at: new Date().toISOString() }, 'client_id');
           S.meta[cid] = { ...(S.meta[cid] || { client_id: cid }), pinned: on };
-          S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0) || a.business_name.localeCompare(b.business_name));
+          sortClients();
           toast(on ? 'Pinned to the top' : 'Unpinned'); render();
         } catch (ex) { toast(ex.message, 'err'); }
         break;
