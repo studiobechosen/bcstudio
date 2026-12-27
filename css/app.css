@@ -805,3 +805,10 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .mv button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: rgba(0,0,0,.05); color: #0b4f4a; cursor: pointer; }
 .mv button:hover { background: rgba(0,0,0,.1); }
 .nav-row:has(.mv) .nav-item { padding-right: 62px; }
+
+/* ===== v15: no overlapping text ===== */
+.tabsbar { gap: 2px; }
+.tabsbar button { flex: 1 1 0; min-width: 0; white-space: nowrap; padding: 0 3px; gap: 5px; font-size: clamp(.74rem, 3.5vw, .9rem); }
+.tabsbar .tcount { min-width: 17px; height: 17px; font-size: .68rem; padding: 0 4px; flex: none; }
+.nav.sub .nav-item { min-width: 0; }
+.nav.sub .nav-item span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
