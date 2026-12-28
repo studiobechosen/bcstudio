@@ -1,5 +1,5 @@
 // Be Chosen Studio – email engine (Resend).
-//  • POST {action:"run"} with header x-notify-secret  -> called every 5 min by pg_cron: sends new-content, 2h, 15min, daily overdue (max 7 days) emails and weekly nudges, in each client's own time zone
+//  • POST {action:"run"} with header x-notify-secret  -> called every 5 min by pg_cron: sends at most ONE digest email per customer per day (today + still to post + new), weekly nudges, with daily/monthly caps for the Resend free plan
 //  • POST {action:"forgot", email, origin}              -> public: sends a password-reset link
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -77,39 +77,37 @@ function nudgeEmail(c: any) {
   };
 }
 
-function buildEmail(kind: string, rows: any[]) {
-  const r = rows[0];
-  const w = fmtWhen(r.due, r.tz);
-  const dayN = /^od\d$/.test(kind) ? Number(kind.slice(2)) : 0;
-  if (dayN) kind = "overdue";
-  const name = esc(r.business_name);
-  if (kind === "new") {
-    const n = rows.length;
-    return {
-      subject: n === 1 ? `New ${LABEL[r.type]?.toLowerCase()} ready: ${r.title || "your content"}` : `${n} new pieces of content are ready for you`,
-      html: layout({
-        preheader: `${n} new ${n === 1 ? "item" : "items"} added to your calendar`,
-        heading: n === 1 ? "New content is ready" : `${n} new items are ready`,
-        body: `<p style="margin:0 0 6px">Hi ${name}, we’ve added new content to your calendar. Each one shows the best time to post.</p>${rows.map(itemLine).join("")}`,
-        button: ["Open my content", APP_URL],
-      }),
-    };
-  }
-  const head = { r2h: "Coming up in 2 hours", r15m: "Time to post in 15 minutes", overdue: "This one is overdue" }[kind]!;
-  const lead = {
-    r2h: `Your ${LABEL[r.type]?.toLowerCase()} is due to be posted today at <b>${esc(w.time)}</b>. Download it and copy the caption now so you’re ready.`,
-    r15m: `Your ${LABEL[r.type]?.toLowerCase()} should go live at <b>${esc(w.time)}</b>, that’s in about 15 minutes. Open the app, download and copy the caption.`,
-    overdue: `This ${LABEL[r.type]?.toLowerCase()} was due on ${esc(w.day)} at <b>${esc(w.time)}</b> and hasn’t been marked as posted. If you already posted it, just open the app and tap <b>Mark as posted</b> so we stop reminding you.${dayN ? ` We’ll keep a gentle reminder going for up to 7 days.` : ""}`,
-  }[kind]!;
+// ONE email per customer per day: due today + still to post + newly added
+function digestEmail(rows: any[]) {
+  const r0 = rows[0];
+  const by = (k: string) => rows.filter((r) => r.section === k);
+  const today = by("today"), late = by("late"), added = by("new");
+  const sec = (title: string, items: any[], note = "") =>
+    items.length ? `<p style="margin:18px 0 2px;font-weight:700;color:#111">${title}</p>${note ? `<p style="margin:0 0 4px;font-size:13px;color:#6b7280">${note}</p>` : ""}${items.map(itemLine).join("")}` : "";
+  const first = today[0] ?? late[0] ?? added[0];
+  const w = fmtWhen(first.due, first.tz);
+  const subject = today.length
+    ? (today.length === 1 ? `Today at ${w.time}: ${first.title || LABEL[first.type]}` : `Today: ${today.length} items to post`)
+    : late.length ? `${late.length} ${late.length === 1 ? "item is" : "items are"} still waiting to be posted`
+    : `${added.length} new ${added.length === 1 ? "item is" : "items are"} ready for you`;
+  const total = rows.length;
   return {
-    subject: { r2h: `In 2 hours: ${r.title || LABEL[r.type]}`, r15m: `In 15 minutes: ${r.title || LABEL[r.type]}`, overdue: `Overdue: ${r.title || LABEL[r.type]}` }[kind]!,
+    subject,
     html: layout({
-      preheader: head, heading: head,
-      body: `<p style="margin:0 0 6px">Hi ${name},</p><p style="margin:0">${lead}</p>${itemLine(r)}`,
-      button: [kind === "overdue" ? "Open and mark as posted" : "Open this post", `${APP_URL}/#/p/${r.post_id}`],
+      preheader: subject, heading: today.length ? "Your content for today" : late.length ? "Still waiting to be posted" : "New content is ready",
+      body: `<p style="margin:0">Hi ${esc(r0.business_name)}, here’s what’s on your list.</p>`
+        + sec("Post today", today, "Download it and copy the caption a little before it’s due.")
+        + sec("Still to post", late, "If you already posted these, open the app and tap <b>Mark as posted</b>. Copying two captions marks it for you automatically. We stop reminding you about an item after 7 days.")
+        + sec("New this week", added),
+      button: [total === 1 ? "Open this post" : "Open my content", total === 1 ? `${APP_URL}/#/p/${first.post_id}` : APP_URL],
     }),
   };
 }
+
+const DAILY_CAP = 85;    // Resend free plan = 100 emails a day. Keep room for password resets.
+const MONTHLY_CAP = 2800; // Resend free plan = 3,000 a month.
+const utcDay = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.toISOString(); };
+const utcMonth = () => { const d = new Date(); d.setUTCDate(1); d.setUTCHours(0, 0, 0, 0); return d.toISOString(); };
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -124,6 +122,10 @@ Deno.serve(async (req: Request) => {
       const email = String(body.email || "").trim().toLowerCase();
       const origin = ALLOWED_ORIGINS.includes(String(body.origin)) ? String(body.origin) : APP_URL;
       if (!/^\S+@\S+\.\S+$/.test(email)) return json({ ok: true });
+      // at most one reset email per address every 10 minutes (stops people burning the email quota)
+      const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const { count: recent } = await admin.from("mail_log").select("id", { count: "exact", head: true }).eq("kind", "reset").eq("to_email", email).gte("sent_at", since);
+      if ((recent ?? 0) > 0) return json({ ok: true });
       const { data, error } = await admin.auth.admin.generateLink({ type: "recovery", email });
       const th = data?.properties?.hashed_token;
       if (!error && th) {
@@ -133,6 +135,7 @@ Deno.serve(async (req: Request) => {
           button: ["Choose a new password", `${origin}/#/reset?th=${encodeURIComponent(th)}`],
           foot: "This message was sent by Be Chosen Studio.",
         }));
+        await admin.from("mail_log").insert({ kind: "reset", to_email: email });
       }
       return json({ ok: true }); // same answer whether or not the account exists
     }
@@ -141,39 +144,49 @@ Deno.serve(async (req: Request) => {
     if (body.action === "run") {
       const { data: secret } = await admin.rpc("notify_secret");
       if (!secret || req.headers.get("x-notify-secret") !== secret) return json({ error: "Forbidden" }, 403);
-      const { data: queue, error } = await admin.rpc("notify_queue");
+      const { data: queue, error } = await admin.rpc("digest_queue");
       if (error) return json({ error: error.message }, 500);
-      const rows = (queue ?? []) as any[];
       const groups = new Map<string, any[]>();
-      for (const r of rows) {
-        const key = r.kind === "new" ? `new|${r.client_id}` : `${r.kind}|${r.post_id}`;
-        (groups.get(key) ?? groups.set(key, []).get(key)!).push(r);
-      }
-      let sent = 0; const failed: string[] = [];
-      for (const [key, g] of groups) {
-        const kind = key.split("|")[0];
+      for (const r of (queue ?? []) as any[]) (groups.get(r.client_id) ?? groups.set(r.client_id, []).get(r.client_id)!).push(r);
+
+      const cnt = async (since: string) => (await admin.from("mail_log").select("id", { count: "exact", head: true }).gte("sent_at", since)).count ?? 0;
+      let today = await cnt(utcDay()), month = await cnt(utcMonth());
+      const room = () => today < DAILY_CAP && month < MONTHLY_CAP;
+      let sent = 0, nudged = 0, stopped = ""; const failed: string[] = [];
+      const quota = (e: unknown) => /429|quota|rate/i.test(String((e as Error)?.message || e));
+
+      for (const [cid, g] of groups) {
+        if (!room()) { stopped = "daily/monthly email cap reached"; break; }
         try {
-          const m = buildEmail(kind, g);
+          const m = digestEmail(g);
           await send(g[0].to_email, m.subject, m.html);
-          await admin.from("notif_log").upsert(g.map((r) => ({ post_id: r.post_id, kind })), { onConflict: "post_id,kind", ignoreDuplicates: true });
-          sent++;
+          await admin.from("mail_log").insert({ client_id: cid, kind: "digest", to_email: g[0].to_email, items: g.length });
+          const fresh = g.filter((r) => r.section === "new");
+          if (fresh.length) await admin.from("notif_log").upsert(fresh.map((r) => ({ post_id: r.post_id, kind: "new" })), { onConflict: "post_id,kind", ignoreDuplicates: true });
+          sent++; today++; month++;
           await sleep(600);
-        } catch (e) { failed.push(`${key}: ${(e as Error).message}`); }
-      }
-      // weekly nudge for customers who never posted or copied anything
-      let nudged = 0;
-      try {
-        const { data: nq } = await admin.rpc("nudge_queue");
-        for (const c of (nq ?? []) as any[]) {
-          try {
-            const m = nudgeEmail(c);
-            await send(c.to_email, m.subject, m.html);
-            await admin.from("client_nudges").insert({ client_id: c.client_id });
-            nudged++; await sleep(600);
-          } catch (e) { failed.push(`nudge ${c.client_id}: ${(e as Error).message}`); }
+        } catch (e) {
+          failed.push(`${cid}: ${(e as Error).message}`);
+          if (quota(e)) { stopped = "Resend quota or rate limit hit"; break; }
         }
-      } catch (e) { failed.push(`nudge_queue: ${(e as Error).message}`); }
-      return json({ ok: true, queued: groups.size, sent, nudged, failed });
+      }
+      // weekly nudge for customers who never posted or copied anything (only while there is plenty of room left)
+      if (!stopped && today < DAILY_CAP - 15 && month < MONTHLY_CAP - 100) {
+        try {
+          const { data: nq } = await admin.rpc("nudge_queue");
+          for (const c of (nq ?? []) as any[]) {
+            if (today >= DAILY_CAP - 15) break;
+            try {
+              const m = nudgeEmail(c);
+              await send(c.to_email, m.subject, m.html);
+              await admin.from("client_nudges").insert({ client_id: c.client_id });
+              await admin.from("mail_log").insert({ client_id: c.client_id, kind: "nudge", to_email: c.to_email, items: c.waiting });
+              nudged++; today++; month++; await sleep(600);
+            } catch (e) { failed.push(`nudge ${c.client_id}: ${(e as Error).message}`); if (quota(e)) break; }
+          }
+        } catch (e) { failed.push(`nudge_queue: ${(e as Error).message}`); }
+      }
+      return json({ ok: true, clients: groups.size, sent, nudged, today, month, stopped, failed });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {

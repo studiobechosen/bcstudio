@@ -816,3 +816,10 @@ input, textarea, select { font-size: .9rem; padding: 8px 11px; border-radius: 9p
 .nav.sub { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .nav.sub .nav-row { min-width: 0; width: 100%; }
 .nav-row .nav-item { overflow: hidden; }
+
+/* ===== v16: email usage + emails-off tag ===== */
+.emoff { background: #fdecea; color: #b4231a; border-radius: 99px; padding: 1px 8px; font-size: .78rem; font-weight: 600; }
+.usage { display: flex; gap: 12px; margin-top: 10px; }
+.usage > div { flex: 1; background: #f4f4f1; border-radius: 12px; padding: 12px 14px; display: grid; gap: 2px; }
+.usage b { font-size: 1.5rem; font-family: var(--serif, inherit); }
+.usage span { font-size: .82rem; color: #6b7280; }

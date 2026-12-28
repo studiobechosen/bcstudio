@@ -246,13 +246,15 @@ async function loadClientPosts() {
 const sortClients = () => S.clients.sort((a, b) => (S.meta[b.id]?.pinned ? 1 : 0) - (S.meta[a.id]?.pinned ? 1 : 0)
   || (S.meta[a.id]?.sort_order ?? 1e6) - (S.meta[b.id]?.sort_order ?? 1e6) || a.business_name.localeCompare(b.business_name));
 async function loadAdminOverview() {
-  const [c, p, ad, cr, mt] = await Promise.all([
+  const [c, p, ad, cr, mt, mu] = await Promise.all([
     api.select('clients?select=*&order=business_name.asc'),
     api.select('posts?select=id,client_id,type,scheduled_date,status,hidden_from_client&order=scheduled_date.asc'),
     api.select('admins?select=*&order=created_at.asc'),
     api.rpc('admin_credentials_list', {}).catch(() => []),
     api.select('client_admin_meta?select=*').catch(() => []),
+    api.rpc('mail_usage', {}).catch(() => null),
   ]);
+  S.mailUsage = mu;
   S.clients = c; S.allPosts = p; S.admins = ad;
   S.meta = Object.fromEntries((mt || []).map((x) => [x.client_id, x]));
   sortClients();
@@ -863,7 +865,8 @@ function viewAccount() {
   return `<div class="page narrow">${head}
     ${admin ? '' : `<section class="card pad"><h3>Your social accounts</h3><p class="muted">Add your links so every post can take you straight to the right app.</p>
       <form id="socials" class="stack">${socialInputs(S.client)}<p class="form-err" hidden></p><div><button class="btn primary" type="submit">Save links</button></div></form></section>`}
-    ${admin ? '' : `<section class="card pad row-card"><div><h3>Reminder emails</h3><p class="muted">We email you when new content is added, 2 hours and 15 minutes before it’s due, and if it’s overdue. We keep reminding you until it’s posted, for up to 7 days.</p></div><button type="button" class="switch ${S.client?.notify !== false ? 'on' : ''}" data-act="notify" role="switch" aria-checked="${S.client?.notify !== false}"><i></i></button></section>`}
+    ${admin ? '' : `<section class="card pad row-card"><div><h3>Reminder emails</h3><p class="muted">We send you one short email a day with what’s due today and anything still waiting to be posted. We stop reminding you about an item after 7 days.</p></div><button type="button" class="switch ${S.client?.notify !== false ? 'on' : ''}" data-act="notify" role="switch" aria-checked="${S.client?.notify !== false}"><i></i></button></section>`}
+    ${admin && S.mailUsage ? `<section class="card pad"><h3>Emails sent</h3><p class="muted">Resend free plan allows 100 a day and 3,000 a month. Counted since this tracker started.</p><div class="usage"><div><b>${S.mailUsage.today}</b><span>today / 100</span></div><div><b>${S.mailUsage.month}</b><span>this month / 3,000</span></div></div></section>` : ''}
     ${sizeToggle()}
     <section class="card pad row-card"><div><h3>Click sounds</h3><p class="muted">A soft, gentle chime when you tap a button.</p></div><button type="button" class="switch ${soundOn() ? 'on' : ''}" data-act="sound" role="switch" aria-checked="${soundOn()}"><i></i></button></section>
     <section class="card pad"><h3>${admin ? 'Profile and login' : 'Change password'}</h3>
@@ -1049,7 +1052,7 @@ function viewAdminClient(cid) {
   const bd = new Date(y, m, y === now0.getFullYear() && m === now0.getMonth() ? now0.getDate() : 1);
   return `<div class="page wide" data-cid="${cid}">
     <a class="back" href="#/admin">${icon('chevron-left', 17)}Clients</a>
-    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}</p><div class="soc-row">${chatChip(c)}${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
+    <div class="page-head"><div class="chead">${photoField('client', cid, avatar(c.logo_path, c.business_name, 'xl'))}<div><h1>${esc(c.business_name)}</h1><p class="muted">${esc(c.contact_email || '')} · ${done}/${total} posted in ${MON3[m]}${c.remind ? '' : ' · <span class="emoff" title="Reminder emails are off for this client. Turn them on in Settings.">Emails off</span>'}</p><div class="soc-row">${chatChip(c)}${SOC.filter((x) => c[x[3]]).map((x) => `<a href="${esc(socialUrl(x[0], c[x[3]]))}" target="_blank" rel="noopener noreferrer" title="${x[1]}">${brand(x[0], 24)}</a>`).join('')}</div></div></div>
       <div class="row gap"><button class="btn" data-act="pin" data-cid="${cid}">${icon('pin', 15)}${S.meta?.[cid]?.pinned ? 'Unpin' : 'Pin to top'}</button><button class="btn" data-act="preview" data-cid="${cid}">${icon('eye', 15)}Preview as customer</button><button class="btn" data-act="reset-pw">${icon('key-round', 15)}Reset password</button><button class="btn" data-act="client-settings">${icon('settings', 15)}Settings</button><button class="btn" data-act="rename">${icon('pencil', 15)}Edit</button><button class="btn danger-ghost" data-act="del-client" aria-label="Delete client">${icon('trash-2', 15)}</button></div></div>
     <div class="ac-grid">
       <section class="card calcard">
@@ -1538,7 +1541,8 @@ document.addEventListener('click', async (e) => {
           <div class="grid2"><label class="field"><span>First video time</span><input type="time" name="time1" value="${hhmm(c.time1 || '09:00')}" required /></label>
           <label class="field"><span>Second video time</span><input type="time" name="time2" value="${hhmm(c.time2 || '21:00')}" required /></label></div>
           <p class="muted" style="margin:-4px 0 12px;font-size:.84rem">New uploads pick these times automatically (first of the day = first time, second = second time). You can still change a time on any post. Content that is already added keeps its time. The second time is only used when 2 videos a day is selected.</p>
-          <label class="field"><span>Reminder emails to this client</span><select name="remind">${opt('1', 'On', c.remind === false ? '0' : '1')}${opt('0', 'Off (e.g. weekly trial, no login given)', c.remind === false ? '0' : '1')}</select></label>`,
+          <label class="field"><span>Send reminder emails to this client</span><select name="remind">${opt('1', 'On: paying customer who uses the app', c.remind ? '1' : '0')}${opt('0', 'Off: trial, prospect or no login', c.remind ? '1' : '0')}</select></label>
+          <p class="muted" style="margin:-4px 0 4px;font-size:.84rem">They get at most one email a day (what is due today and what is still waiting), never more. New clients start with this Off.</p>`,
           onSubmit: async (v, close) => {
             await api.update('clients', `id=eq.${c.id}`, { tz: v.tz, videos_per_day: +v.vpd, time1: v.time1, time2: v.time2, remind: v.remind === '1' });
             await loadAdminOverview(); close(); toast('Settings saved'); render(); } });
